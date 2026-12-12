@@ -8,6 +8,7 @@
 """
 
 from .eegnet import EEGNet, build_model
+from .fbcsp import FBCSPLDA
 from .freeze import (
     CANDIDATES,
     apply_candidate,
@@ -19,6 +20,7 @@ from .freeze import (
 
 __all__ = [
     "EEGNet",
+    "FBCSPLDA",
     "build_model",
     "CANDIDATES",
     "apply_candidate",

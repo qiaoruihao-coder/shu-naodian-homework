@@ -160,28 +160,9 @@ def _cmd_predict(args) -> int:
         split_id = str(meta.get("split_id", "unknown"))
 
     proba = predict_proba(model, data["X"][idx])
-    y_true = np.asarray(data["y"])[idx]
     run_id = Path(args.out).name
-    subject = data.get("subject", np.array(["unknown"] * n))[idx]
-    session = data.get("session", np.array(["unknown"] * n))[idx]
-    trial_id = data.get("trial_id", np.arange(n))[idx]
-    dataset = str(data.get("dataset", args.dataset))
-
     out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / "predictions.csv"
-    with path.open("w", newline="", encoding="utf-8-sig") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(
-            ["run_id", "dataset", "subject", "session", "trial_id",
-             "y_true", "p_left", "p_right", "y_pred"]
-        )
-        for i in range(len(idx)):
-            writer.writerow([
-                run_id, dataset, subject[i], session[i], trial_id[i],
-                int(y_true[i]), f"{proba[i, 0]:.6f}", f"{proba[i, 1]:.6f}",
-                int(np.argmax(proba[i])),
-            ])
+    path = _write_predictions(out_dir, run_id, proba, idx, data, args.dataset)
     _save_json(
         out_dir / "predict_meta.json",
         {"split_id": split_id, "checkpoint": str(args.checkpoint),
@@ -197,8 +178,82 @@ def _cmd_predict(args) -> int:
     return 0
 
 
+def _write_predictions(
+    out_dir: Path, run_id: str, proba: np.ndarray, idx: np.ndarray,
+    data: dict, dataset: str,
+) -> Path:
+    """按 CONTRACTS 规定的列序写 predictions.csv（p_left / p_right 对应 0/1）。"""
+    n = len(data["y"])
+    y_true = np.asarray(data["y"])[idx]
+    subject = data.get("subject", np.array(["unknown"] * n))[idx]
+    session = data.get("session", np.array(["unknown"] * n))[idx]
+    trial_id = data.get("trial_id", np.arange(n))[idx]
+    dataset = str(data.get("dataset", dataset))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "predictions.csv"
+    with path.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(
+            ["run_id", "dataset", "subject", "session", "trial_id",
+             "y_true", "p_left", "p_right", "y_pred"]
+        )
+        for i in range(len(idx)):
+            writer.writerow([
+                run_id, dataset, subject[i], session[i], trial_id[i],
+                int(y_true[i]), f"{proba[i, 0]:.6f}", f"{proba[i, 1]:.6f}",
+                int(np.argmax(proba[i])),
+            ])
+    return path
+
+
+def _cmd_fbcsp(args) -> int:
+    """传统基线：在 --train-key 指定的下标上拟合，在 test_idx 上预测。"""
+    from src.training.baseline import train_fbcsp
+
+    data = _load_npz(args.data)
+    split = _load_json(args.split)
+    cfg = _load_json(args.config)
+    run_dir = Path(args.out)
+    log = _make_logger(run_dir)
+    run_id = run_dir.name
+    log(f"FBCSP 基线开始：data={args.data} split={args.split} config={args.config}")
+
+    if args.train_key not in split:
+        raise KeyError(f"{args.split} 中没有 {args.train_key}，可用键：{sorted(split)}")
+    result = train_fbcsp(
+        X=data["X"], y=data["y"],
+        train_idx=np.asarray(split[args.train_key], dtype=np.int64),
+        cfg=cfg,
+        split_id=str(split.get("split_id", "unknown")),
+        subject=data.get("subject"),
+        artifact_path=str(run_dir / "fbcsp.pkl"),
+    )
+    _save_json(run_dir / "config_used.json", cfg)
+    log(
+        f"FBCSP 拟合完成：训练试次 {result['meta']['n_train_trials']}，"
+        f"特征 {result['meta']['n_features']} 维，摘要 {result['artifact_digest']}"
+    )
+
+    idx = np.asarray(split.get("test_idx", np.arange(len(data["y"]))), dtype=np.int64)
+    proba = result["model"].predict_proba(data["X"][idx])
+    path = _write_predictions(run_dir / "pred", run_id, proba, idx, data, args.dataset)
+    _save_json(
+        run_dir / "pred" / "predict_meta.json",
+        {"split_id": result["meta"]["split_id"], "baseline": "fbcsp_lda",
+         "artifact_digest": result["artifact_digest"], "n_trials": int(len(idx))},
+    )
+    print(f"已写出 {path}（{len(idx)} 条）", flush=True)
+
+    if args.features:
+        feats = result["model"].transform(data["X"][idx])
+        np.save(run_dir / "pred" / "features.npy", feats)
+        print(f"已写出特征 {(run_dir / 'pred' / 'features.npy')} 形状 {feats.shape}", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="EEGNet 源训练 / 候选适配 / 预测统一入口")
+    parser = argparse.ArgumentParser(description="EEGNet 源训练 / 候选适配 / FBCSP 基线 / 预测统一入口")
     sub = parser.add_subparsers(dest="stage", required=True)
 
     p_src = sub.add_parser("source", help="跨被试源训练")
@@ -225,6 +280,17 @@ def main(argv: list[str] | None = None) -> int:
     p_pred.add_argument("--dataset", default="unknown")
     p_pred.add_argument("--features", action="store_true", help="同时导出分类头前特征")
     p_pred.set_defaults(func=_cmd_predict)
+
+    p_fb = sub.add_parser("fbcsp", help="传统基线 FBCSP + LDA（在给定下标上拟合，在 test_idx 上预测）")
+    p_fb.add_argument("--data", required=True)
+    p_fb.add_argument("--split", required=True)
+    p_fb.add_argument("--config", required=True)
+    p_fb.add_argument("--out", required=True)
+    p_fb.add_argument("--train-key", default="train_idx",
+                      help="用 split 里的哪个下标训练：train_idx（跨被试）或 cal_idx（首日预算）")
+    p_fb.add_argument("--dataset", default="unknown")
+    p_fb.add_argument("--features", action="store_true", help="同时导出 FBCSP 特征")
+    p_fb.set_defaults(func=_cmd_fbcsp)
 
     args = parser.parse_args(argv)
     return args.func(args)

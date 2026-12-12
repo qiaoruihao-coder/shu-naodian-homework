@@ -57,6 +57,15 @@ def state_dict_digest(state_dict: dict) -> str:
     return h.hexdigest()
 
 
+def sha256_file(path: str | Path) -> str:
+    """对任意产物文件算 sha256，用于传统基线的 pickle 摘要。"""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def build_meta(
     *,
     model_name: str,

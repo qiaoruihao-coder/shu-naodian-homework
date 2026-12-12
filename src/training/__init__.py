@@ -5,6 +5,7 @@ A 只需要 ``train_source``；C/D 只需要 ``predict_proba`` / ``extract_featu
 命令行入口见 src/training/train.py。
 """
 
+from .baseline import train_fbcsp
 from .inputs import CLASS_NAMES, CLASS_ORDER, check_dataset, check_indices
 from .trainer import (
     TrainConfig,
@@ -23,5 +24,6 @@ __all__ = [
     "extract_features",
     "predict_proba",
     "train_candidate",
+    "train_fbcsp",
     "train_source",
 ]

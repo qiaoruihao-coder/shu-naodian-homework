@@ -6,21 +6,26 @@
 
 ## 完成内容
 
-实现了 EEGNet-8,2 主干、C0–C3 冻结规则、共享源训练/候选适配/预测/特征接口与命令行入口。
+实现了 EEGNet-8,2 主干、C0–C3 冻结规则、共享源训练/候选适配/预测/特征接口与命令行入口，
+以及传统基线 FBCSP + LDA。
 
 | 文件 | 作用 |
 | --- | --- |
 | `src/models/eegnet.py` | PyTorch 版 EEGNet-8,2，输入 `(N,1,C,T)`，输出 logits `(N,2)` |
 | `src/models/freeze.py` | C0–C3 冻结规则、BatchNorm 运行统计量固定、模块级 train/eval 切换 |
-| `src/models/__init__.py` | 对外入口 `build_model` / `apply_candidate` / `freeze_bn_running_stats` |
+| `src/models/fbcsp.py` | FBCSP + LDA 基线：9 个 4 Hz 频带 → 每带 CSP → 对数方差 → 标准化 + LDA |
+| `src/models/__init__.py` | 对外入口 `build_model` / `apply_candidate` / `freeze_bn_running_stats` / `FBCSPLDA` |
 | `src/training/inputs.py` | 输入检查（类别、采样率、通道数、NaN）与下标检查 |
-| `src/training/checkpoint.py` | 检查点保存/读取、元数据、权重摘要（sha256） |
+| `src/training/checkpoint.py` | 检查点保存/读取、元数据、权重/产物摘要（sha256） |
 | `src/training/trainer.py` | `train_source` / `train_candidate` / `predict_proba` / `extract_features`；早停指标可切换 |
-| `src/training/train.py` | 统一命令行入口：`source` / `adapt` / `predict` 三个子命令 |
+| `src/training/baseline.py` | `train_fbcsp`：在给定下标上拟合基线并保存 pickle + 元数据 |
+| `src/training/train.py` | 统一命令行入口：`source` / `adapt` / `fbcsp` / `predict` 四个子命令 |
 | `configs/models/eegnet_source.json` | 源训练配置（模型、输入定义、超参数） |
 | `configs/models/eegnet_candidates.json` | C0–C3 候选配置（可训练范围与超参数） |
+| `configs/models/fbcsp_lda.json` | 传统基线配置（频带、m 个空间滤波器、LDA 收缩） |
 | `tests/test_models_eegnet.py` | 形状、概率列序、冻结范围、BN 冻结、max_norm、输入校验 |
-| `tests/test_training_interface.py` | 检查点摘要稳定性、C0/C1/C2 权重变化范围、共用源摘要 |
+| `tests/test_training_interface.py` | 检查点摘要稳定性、C0/C1/C2 权重变化范围、共用源摘要、早停指标 |
+| `tests/test_fbcsp.py` | 频带合法性、特征维度、可分数据可学、概率列序、确定性、产物与元数据 |
 
 ### 官方来源与差异
 
@@ -54,12 +59,13 @@ cd D:\BCI\shu-naodian-homework
 C:\Users\13916\anaconda3\envs\BCI\python.exe -m unittest discover -s tests -t . -v
 ```
 
-结果：`Ran 26 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
+结果：`Ran 35 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
 C0/C1/C2/C3 可训练参数集合、BN `running_mean` 一步训练后不变、max_norm 生效、
 越界标签 / 缺采样率 / 采样率不符 / NaN / 通道数不符均报错、检查点摘要可复算、
 C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同、
 早停指标可切换（`val_loss` / `val_auc` / `val_bacc`）且每轮三项都记录、
-AUC 与平衡准确率在可分 / 全错 / 全并列三组手算样例上正确。
+AUC 与平衡准确率在可分 / 全错 / 全并列三组手算样例上正确、
+FBCSP 的频带合法性 / 特征维度 / 可分数据可学 / 概率列序 / 确定性与产物元数据。
 
 ### 2. 真实数据小规模自检（不是实验）
 
@@ -93,6 +99,31 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train predict --dat
 - **对 A 的硬约束**：derivatives 已经带通、陷波、去基线、重参考，**不得再滤一次波**；
   B 的模型要求 128 Hz 输入，0.5–2.5 s 在 250 Hz 下是 500 点，重采样到 128 Hz 得 256 点，
   `kern_length=64` 正好覆盖 0.5 s（官方设定）。重采样与裁剪属 A 的预处理，B 只校验并报错。
+
+### 3. FBCSP + LDA 基线（接口 + 自检）
+
+命令（在真实 derivatives 数据上跑通，退出码 0）：
+
+```powershell
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train fbcsp `
+  --data <data.npz> --split <split.json> `
+  --config configs/models/fbcsp_lda.json --out runs/B/fbcsp_01 --features
+```
+
+产物：`fbcsp.pkl` + `fbcsp.pkl.meta.json`（含 `artifact_digest`、`split_id`、输入定义）、
+`pred/predictions.csv`（列序与 EEGNet 完全一致）、`pred/features.npy`（9 频带 × 4 = 36 维）。
+
+**单被试自检（不是协议结果，不能引用）**：sub-001，窗口 0.5–2.5 s、重采样 128 Hz，
+用自拟划分观察行为：
+
+| 设置 | 平衡准确率 | 说明 |
+| --- | --- | --- |
+| ses-01 内部 50/50（100 训练） | 训练 1.000 / 测试 0.530 | 36 维特征 + 100 样本，明显过拟合 |
+| ses-01+02 训练 → ses-03 测试 | 训练 0.938 / 测试 0.495 | 跨会话几乎掉到随机 |
+
+这两行只说明"管线能学、跨会话会掉"，**不构成 E1 或任何正式结果**；
+正式数字必须等 A 的划分，并在 3 个训练种子上重复。它也提示：FBCSP 在少样本下需要
+收缩估计或训练集内部交叉验证来选 CSP，正式跑之前要先在开发组上定这两点。
 
 ## 结果与解释
 
@@ -147,6 +178,8 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 
 - 四个候选的差异只有可训练参数范围与学习率，源检查点、校准样本、预处理必须一致；
   检查点里 `source_weight_digest` 相同才算同源。
+- FBCSP + LDA 是**独立基线**，没有 C0–C3 的"同源"概念，比对时按"同预算、同划分、同测试集"对齐；
+  它的 `predictions.csv` 列序与 EEGNet 完全一致，可以直接按 trial 键合并。
 - `results.csv` 的指标由 D 计算，B 只产出 `predictions.csv`，不预先写任何分数。
 
 ## 剩余问题
@@ -159,9 +192,12 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 3. **本机没有 git**（首次提交时）：`code_version` 记为 `unknown(no-git)`。请在有 git 的环境设置
    `GIT_COMMIT` 环境变量或在装好 git 后重跑，否则「代码版本」这一项无法对应。
    首次内容是通过 GitHub API 取回的，对应远端 `main` 的 `3459d52`。
-4. **尚未实现**：FBCSP + LDA、Conformer/E5、E1 汇总、真实首日折外预测。
+4. **尚未实现**：Conformer/E5、E1 汇总、真实首日折外预测。
    这些都依赖 A 的划分与预算样本，等接口到位再做。
-5. 超参数（学习率、轮数、dropout）全部是初始值，必须在开发组数据上确认后固定并写回配置，
+5. **FBCSP 的两个待定项**：CSP 是否要在训练集内部做交叉验证选择、LDA 的收缩方式是否固定为
+   `auto`。自检显示小样本下过拟合明显（训练 1.00 / 测试 0.53），正式跑之前要在开发组上定死，
+   并写回 `configs/models/fbcsp_lda.json`，否则不同人跑出的基线不可比。
+6. 超参数（学习率、轮数、dropout、FBCSP 频带）全部是初始值，必须在开发组数据上确认后固定并写回配置，
    当前数字不能当成结论。
 
 ## PR 草稿
@@ -175,12 +211,14 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 - 新增 `src/models/freeze.py`：C0–C3 冻结范围、BN 运行统计量固定；最后特征模块由模型声明。
 - 新增 `src/training/`：输入校验、检查点（含权重摘要与元数据）、源训练/候选适配/概率与特征接口、
   早停指标可配置（`val_loss`/`val_auc`/`val_bacc`，每轮三项都记录）、
-  统一命令行入口 `python -m src.training.train {source,adapt,predict}`。
+  统一命令行入口 `python -m src.training.train {source,adapt,fbcsp,predict}`。
+- 新增 `src/models/fbcsp.py` + `src/training/baseline.py` + `configs/models/fbcsp_lda.json`：
+  传统基线（9 频带 CSP + 对数方差 + 收缩 LDA），与 EEGNet 共用输入与 `predictions.csv` 列序。
 - 新增 `configs/models/eegnet_source.json`、`eegnet_candidates.json`：超参数为待开发组确认的初始值；
   输入定义已按数据集自带 `preprocessed.m` 核实为 derivatives 的 58 通道 / 250 Hz / 4 s。
-- 新增 26 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
-  检查点与预测导出；这些都不是实验结果。
-- 限制：未在真实划分上训练；会话日期与被试数待 A 核实；首次提交时本机无 git，
-  `code_version` 记为 `unknown(no-git)`。
+- 新增 35 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
+  检查点与预测导出，以及 FBCSP 的拟合并导出预测；这些都不是实验结果。
+- 限制：未在真实划分上训练；会话日期与被试数待 A 核实；FBCSP 的小样本正则方案待开发组定稿；
+  首次提交时本机无 git，`code_version` 记为 `unknown(no-git)`。
 
 由 B 本人执行提交、推送与 PR，本文件仅作描述草稿。

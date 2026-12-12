@@ -1,0 +1,26 @@
+{
+  "_note": "传统基线 FBCSP + LDA（Ang et al. 2008）。用于和 EEGNet/C0–C3 对照，不是本项目的主模型。输入与 EEGNet 共用 A 的数据与划分；derivatives 已做 0.5–40 Hz 带通，故频带只取 4–40 Hz，不重复滤波。",
+  "input": {
+    "_note": "与源训练配置保持一致：58 通道、128 Hz。若 A 决定不重采样到 128 Hz，需同步改 fs 与 bands 上界（必须 < fs/2）。",
+    "fs": 128,
+    "n_channels": 58
+  },
+  "fbcsp": {
+    "bands": [
+      [4, 8],
+      [8, 12],
+      [12, 16],
+      [16, 20],
+      [20, 24],
+      [24, 28],
+      [28, 32],
+      [32, 36],
+      [36, 40]
+    ],
+    "m_filters": 2,
+    "reg": 1e-06,
+    "shrinkage": "auto",
+    "bandpass_order": 4
+  },
+  "seed": 0
+}
