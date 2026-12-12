@@ -41,6 +41,16 @@ class TrainConfig:
     patience: int = 10          # 源训练早停；候选适配不使用早停
     seed: int = 0
     device: str = "cpu"
+    # 早停与选模型看哪个验证指标。默认看损失；数据不平衡时建议换成 val_bacc 或 val_auc。
+    # 只能用验证集，绝对不能用测试集（见 AGENTS.md 实验纪律）。
+    select_metric: str = "val_loss"
+
+    def __post_init__(self) -> None:
+        if self.select_metric not in SELECT_METRICS:
+            raise ValueError(
+                f"select_metric={self.select_metric!r} 不受支持，"
+                f"可选 {SELECT_METRICS}"
+            )
 
     @classmethod
     def from_dict(cls, cfg: dict | None) -> "TrainConfig":
@@ -69,16 +79,63 @@ def _iter_batches(n: int, batch_size: int, order: np.ndarray):
         yield sel
 
 
-def _eval_loss(model: nn.Module, Xt: torch.Tensor, yt: torch.Tensor, device, batch_size: int) -> float:
+SELECT_METRICS: tuple[str, ...] = ("val_loss", "val_auc", "val_bacc")
+# 指标方向：损失越小越好，AUC / 平衡准确率越大越好
+_METRIC_SIGN = {"val_loss": -1.0, "val_auc": 1.0, "val_bacc": 1.0}
+
+
+def _balanced_accuracy(labels: np.ndarray, preds: np.ndarray) -> float:
+    """各类召回率的平均；两类都缺失时返回 nan。与最终评估口径一致（D 负责正式指标）。"""
+    recalls = []
+    for cls in np.unique(labels):
+        mask = labels == cls
+        recalls.append(float((preds[mask] == cls).mean()))
+    return float(np.mean(recalls)) if len(recalls) == 2 else float("nan")
+
+
+def _roc_auc(labels: np.ndarray, scores: np.ndarray) -> float:
+    """秩和公式算 AUC（平分秩处理并列），只用于早停，不替代 D 的评估实现。"""
+    order = np.argsort(scores, kind="mergesort")
+    sorted_scores = scores[order]
+    ranks = np.empty(len(sorted_scores), dtype=np.float64)
+    i = 0
+    while i < len(sorted_scores):
+        j = i
+        while j + 1 < len(sorted_scores) and sorted_scores[j + 1] == sorted_scores[i]:
+            j += 1
+        ranks[i:j + 1] = (i + j) / 2.0 + 1.0
+        i = j + 1
+    positive = labels[order] == 1
+    n_pos = int(positive.sum())
+    n_neg = len(labels) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    rank_sum = float(ranks[positive].sum())
+    return (rank_sum - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg)
+
+
+def _eval_metrics(
+    model: nn.Module, Xt: torch.Tensor, yt: torch.Tensor, device, batch_size: int
+) -> dict:
+    """在给定数据上算 loss / 平衡准确率 / AUC，供早停与日志使用。"""
     model.eval()
     loss_fn = nn.CrossEntropyLoss(reduction="sum")
     total = 0.0
+    probs, labels = [], []
     with torch.no_grad():
         for idx in _iter_batches(len(yt), batch_size, np.arange(len(yt))):
-            xb = Xt[idx].to(device)
-            yb = yt[idx].to(device)
-            total += float(loss_fn(model(xb), yb))
-    return total / len(yt)
+            logits = model(Xt[idx].to(device))
+            total += float(loss_fn(logits, yt[idx].to(device)))
+            probs.append(torch.softmax(logits, dim=1)[:, 1].cpu().numpy())
+            labels.append(yt[idx].numpy())
+    prob = np.concatenate(probs)
+    lab = np.concatenate(labels)
+    pred = (prob >= 0.5).astype(np.int64)
+    return {
+        "val_loss": total / len(yt),
+        "val_bacc": _balanced_accuracy(lab, pred),
+        "val_auc": _roc_auc(lab, prob),
+    }
 
 
 def _train_epochs(
@@ -100,7 +157,7 @@ def _train_epochs(
     rng = np.random.default_rng(cfg.seed)
 
     history: list[dict] = []
-    best = {"loss": float("inf"), "state": None, "epoch": 0}
+    best = {"score": float("inf") * _METRIC_SIGN[cfg.select_metric], "state": None, "epoch": 0}
     wait = 0
     for epoch in range(1, cfg.epochs + 1):
         set_train_mode(model)
@@ -121,19 +178,29 @@ def _train_epochs(
 
         record = {"epoch": epoch, "train_loss": running / seen}
         if val is not None:
-            record["val_loss"] = _eval_loss(model, val[0], val[1], device, cfg.batch_size)
+            record.update(_eval_metrics(model, val[0], val[1], device, cfg.batch_size))
         history.append(record)
         if log:
-            log(
-                f"epoch {epoch:3d}  train {record['train_loss']:.4f}"
-                + (f"  val {record['val_loss']:.4f}" if val is not None else "")
-            )
+            if val is None:
+                log(f"epoch {epoch:3d}  train {record['train_loss']:.4f}")
+            else:
+                log(
+                    f"epoch {epoch:3d}  train {record['train_loss']:.4f}"
+                    f"  val_loss {record['val_loss']:.4f}"
+                    f"  val_bacc {record['val_bacc']:.3f}"
+                    f"  val_auc {record['val_auc']:.3f}"
+                )
 
         if val is None:
             continue
-        if record["val_loss"] < best["loss"] - 1e-6:
+        score = record[cfg.select_metric]
+        if not np.isfinite(score):
+            continue
+        sign = _METRIC_SIGN[cfg.select_metric]
+        improved = (score > best["score"] + 1e-6) if sign > 0 else (score < best["score"] - 1e-6)
+        if improved:
             best = {
-                "loss": record["val_loss"],
+                "score": score,
                 "state": {k: v.detach().clone() for k, v in model.state_dict().items()},
                 "epoch": epoch,
             }
@@ -142,7 +209,7 @@ def _train_epochs(
             wait += 1
             if wait >= cfg.patience:
                 if log:
-                    log(f"验证损失连续 {cfg.patience} 轮无改善，提前停止")
+                    log(f"{cfg.select_metric} 连续 {cfg.patience} 轮无改善，提前停止")
                 break
 
     if val is not None and best["state"] is not None:
@@ -203,6 +270,7 @@ def train_source(
             "train_cfg": {
                 "epochs": cfg.epochs, "batch_size": cfg.batch_size, "lr": cfg.lr,
                 "weight_decay": cfg.weight_decay, "patience": cfg.patience,
+                "select_metric": cfg.select_metric,
             },
             "n_train_trials": int(len(train_idx)),
             "n_val_trials": int(len(val_idx)),

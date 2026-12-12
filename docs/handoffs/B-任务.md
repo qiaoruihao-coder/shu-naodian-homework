@@ -15,7 +15,7 @@
 | `src/models/__init__.py` | 对外入口 `build_model` / `apply_candidate` / `freeze_bn_running_stats` |
 | `src/training/inputs.py` | 输入检查（类别、采样率、通道数、NaN）与下标检查 |
 | `src/training/checkpoint.py` | 检查点保存/读取、元数据、权重摘要（sha256） |
-| `src/training/trainer.py` | `train_source` / `train_candidate` / `predict_proba` / `extract_features` |
+| `src/training/trainer.py` | `train_source` / `train_candidate` / `predict_proba` / `extract_features`；早停指标可切换 |
 | `src/training/train.py` | 统一命令行入口：`source` / `adapt` / `predict` 三个子命令 |
 | `configs/models/eegnet_source.json` | 源训练配置（模型、输入定义、超参数） |
 | `configs/models/eegnet_candidates.json` | C0–C3 候选配置（可训练范围与超参数） |
@@ -54,10 +54,12 @@ cd D:\BCI\shu-naodian-homework
 C:\Users\13916\anaconda3\envs\BCI\python.exe -m unittest discover -s tests -t . -v
 ```
 
-结果：`Ran 23 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
+结果：`Ran 26 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
 C0/C1/C2/C3 可训练参数集合、BN `running_mean` 一步训练后不变、max_norm 生效、
 越界标签 / 缺采样率 / 采样率不符 / NaN / 通道数不符均报错、检查点摘要可复算、
-C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同。
+C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同、
+早停指标可切换（`val_loss` / `val_auc` / `val_bacc`）且每轮三项都记录、
+AUC 与平衡准确率在可分 / 全错 / 全并列三组手算样例上正确。
 
 ### 2. 真实数据小规模自检（不是实验）
 
@@ -78,15 +80,19 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train predict --dat
 
 自检中核对到的数据规格（已写进配置注释）：
 
-- **derivatives**（`2C dataset_processeddata/.../*.mat`）：`data` 形状 `(58, 1000, 200)`，
-  即 **58 通道 / 250 Hz / 4 s（1000 点）/ 200 试次**，`labels` 为 `(1, 200)`。
-  方案里写的「58 通道、250 Hz」指的就是这一份。
-- **sourcedata**（`.../eeg/data.bdf`）：**64 通道 / 1000 Hz**，其中 59 个是
-  `task-motorimagery_channels.tsv` 列出的 EEG，另 5 个是 `ECG`、`HEOR`、`HEOL`、`VEOU`、`VEOL`。
-  上一版交接把这两个来源混在一起写了，已按实测更正。
-- 因此：用 derivatives 则 58 通道、0.5–2.5 s 为 250 点，需要重采样到 128 Hz 得 256 点；
-  用 sourcedata 则要先剔 4 个眼电与 1 个心电、带通后再降采样。两条路通道数与预处理都不同，
-  **采用哪一份由 A 定**，模型端只按配置校验并报错，不静默重采样。
+- **依据**：数据集自带脚本 `code/pre-processed/preprocessed.m`，逐行核对：
+  `pop_select` 去掉 `ECG/HEOR/HEOL/VEOU/VEOL` → 64 减 5 = 59；
+  `pop_reref(EEG, 43)` 以第 43 导为参考、该导不再作为独立通道 → 58；
+  `pop_eegfiltnew(0.5–40 Hz)` + `pop_eegfiltnew(49–51 Hz 陷波)`；
+  `pop_epoch([0 4])` → 每试次 4 秒；`pop_resample(EEG, 250)` → **250 Hz**。
+- **derivatives**（`.mat`）：`data` 形状 `(58, 1000, 200)` = **58 通道 / 250 Hz / 4 s（1000 点）/ 200 试次**，
+  `labels` 为 `(1, 200)`，取值 1/2。153 个文件里 148 个是 200 试次，4 个是 199，1 个是 195，
+  **不能把试次数写死 200**。
+- **sourcedata**（`.bdf`）：**64 通道 / 1000 Hz**（`task-motorimagery_eeg.json` 的 `SamplingFrequency` 也是 1000），
+  59 个 EEG + 1 个 ECG + 4 个眼电。
+- **对 A 的硬约束**：derivatives 已经带通、陷波、去基线、重参考，**不得再滤一次波**；
+  B 的模型要求 128 Hz 输入，0.5–2.5 s 在 250 Hz 下是 500 点，重采样到 128 Hz 得 256 点，
+  `kern_length=64` 正好覆盖 0.5 s（官方设定）。重采样与裁剪属 A 的预处理，B 只校验并报错。
 
 ## 结果与解释
 
@@ -116,7 +122,9 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train predict --dat
    `trial_id`、`fs`。若你直接给数组，也可以调 `src.training.train_source(X=..., y=..., ...)`。
 2. `split.json`：`{"split_id", "train_idx", "val_idx", "test_idx"}`。**划分必须由你给**，
    B 不会自己切数据；`val_idx` 用于源训练早停，`test_idx` 留给评估端。
-3. 通道清单与采样率：决定 `configs/models/eegnet_source.json` 里的 `n_channels` 与 `fs`。
+3. 预处理版本：derivatives 已带通 0.5–40 Hz、陷波 49–51 Hz、去基线、以第 43 导重参考，
+   **不要重复滤波**；只需裁 0.5–2.5 s 并重采样到 128 Hz。`n_channels=58`、`fs=128` 已按
+   `code/pre-processed/preprocessed.m` 核实，若你决定改用 sourcedata，请先告诉我，我改配置。
 
 命令（已验证可跑的形态，参数路径换成你的真实划分文件）：
 
@@ -143,15 +151,14 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 
 ## 剩余问题
 
-1. **数据来源待 A 定**：derivatives 是 58 通道 / 250 Hz 的 .mat，sourcedata 是 64 通道 /
-   1000 Hz 的 BDF，两者通道数、采样率、是否已去伪迹都不同。需要 A 明确用哪一份并给出通道清单、
-   事件零点与会话日期；在此基础上 `n_channels`、`fs` 才能最终写死。
+1. **会话日期待核实**：derivatives 的通道数、采样率、滤波链已按 `preprocessed.m` 核实（58 / 250 Hz / 4 s），
+   但它是"第几次采集"与"哪一天"的对应关系还没有证据，跨日结论必须先核对。
+   另外 2C 的被试数：`preprocessed.m` 与 `transform.py` 都写 51，数据集 README 写 52/53，需 A 定稿。
 2. **128 Hz 归属**：重采样属于 A 的预处理；B 只在模型端报错，不会偷偷重采样。
-   若团队决定保持 250 Hz，需同时改 `kern_length`（官方建议取采样率一半）并重测。
-3. **本机没有 git**：`code_version` 目前记录为 `unknown(no-git)`。请在有 git 的环境设置
+   若团队决定保持 250 Hz，需同时把 `kern_length` 改成 125（官方建议取采样率一半）并重测。
+3. **本机没有 git**（首次提交时）：`code_version` 记为 `unknown(no-git)`。请在有 git 的环境设置
    `GIT_COMMIT` 环境变量或在装好 git 后重跑，否则「代码版本」这一项无法对应。
-   另外 `raw.githubusercontent.com` 与本机 curl 不通，本次是通过 GitHub API 取回的仓库内容，
-   与远端 `main` 的提交为 `3459d52`。
+   首次内容是通过 GitHub API 取回的，对应远端 `main` 的 `3459d52`。
 4. **尚未实现**：FBCSP + LDA、Conformer/E5、E1 汇总、真实首日折外预测。
    这些都依赖 A 的划分与预算样本，等接口到位再做。
 5. 超参数（学习率、轮数、dropout）全部是初始值，必须在开发组数据上确认后固定并写回配置，
@@ -167,11 +174,13 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
   含 `max_norm(1.0)/(0.25)` 约束与 Keras 一致的 BN 超参；输出 logits。
 - 新增 `src/models/freeze.py`：C0–C3 冻结范围、BN 运行统计量固定；最后特征模块由模型声明。
 - 新增 `src/training/`：输入校验、检查点（含权重摘要与元数据）、源训练/候选适配/概率与特征接口、
+  早停指标可配置（`val_loss`/`val_auc`/`val_bacc`，每轮三项都记录）、
   统一命令行入口 `python -m src.training.train {source,adapt,predict}`。
-- 新增 `configs/models/eegnet_source.json`、`eegnet_candidates.json`：超参数为待开发组确认的初始值。
-- 新增 23 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
+- 新增 `configs/models/eegnet_source.json`、`eegnet_candidates.json`：超参数为待开发组确认的初始值；
+  输入定义已按数据集自带 `preprocessed.m` 核实为 derivatives 的 58 通道 / 250 Hz / 4 s。
+- 新增 26 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
   检查点与预测导出；这些都不是实验结果。
-- 限制：未在真实划分上训练；`n_channels`/`fs` 待 A 核实；本机无 git，`code_version` 记为
-  `unknown(no-git)`。
+- 限制：未在真实划分上训练；会话日期与被试数待 A 核实；首次提交时本机无 git，
+  `code_version` 记为 `unknown(no-git)`。
 
 由 B 本人执行提交、推送与 PR，本文件仅作描述草稿。

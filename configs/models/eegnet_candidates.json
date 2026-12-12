@@ -15,7 +15,7 @@
     }
   },
   "input": {
-    "_note": "必须与源检查点 configs/models/eegnet_source.json 的输入定义一致；n_channels=58 对应 derivatives 的 .mat，sourcedata BDF 则是 64 通道 / 1000 Hz，二者不可混用。",
+    "_note": "必须与源检查点 configs/models/eegnet_source.json 的输入定义一致。derivatives 为 58 通道 / 250 Hz / 4 s（1000 点），已做 0.5–40 Hz 带通与 49–51 Hz 陷波，不得重复滤波；模型端要求 128 Hz、0.5–2.5 s 即 256 点。",
     "fs": 128,
     "n_channels": 58,
     "tmin": 0.5,

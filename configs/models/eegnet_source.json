@@ -15,7 +15,7 @@
     }
   },
   "input": {
-    "_note": "官方 EEGNet 假定 128 Hz 输入；窗口 0.5–2.5 s 在 128 Hz 下为 256 点。n_channels=58 对应 derivatives 预处理版的 .mat（data 形状 58×1000×200，即 58 通道 / 250 Hz / 4 s）；若改用 sourcedata 的 BDF（64 通道 / 1000 Hz = 59 EEG + ECG + 4 EOG），通道数与采样率都不同。采用哪个来源由 A 决定，模型端只按配置校验并报错，不静默重采样。",
+    "_note": "已核实（来源：数据集自带 code/pre-processed/preprocessed.m）：sourcedata 的 BDF 为 64 通道 / 1000 Hz（59 个 EEG + ECG + 4 个眼电）；derivatives 的 .mat 经 pop_select 去掉 5 个非脑电通道、以第 43 导重参考（59→58）、0.5–40 Hz 带通、49–51 Hz 陷波、按 0–4 s 分段、pop_resample 到 250 Hz，故 data 为 58×1000×200（4 s × 250 Hz）。派生数据已滤波，不得重复滤波。模型端要求 128 Hz：0.5–2.5 s 在 250 Hz 下是 500 点，重采样到 128 Hz 得 256 点，kern_length=64 正好覆盖 0.5 s（官方设定）。重采样与裁剪归 A 的预处理，模型端只校验并报错。",
     "fs": 128,
     "n_channels": 58,
     "tmin": 0.5,
@@ -30,6 +30,7 @@
     "weight_decay": 0.0001,
     "patience": 15,
     "seed": 0,
-    "device": "cpu"
+    "device": "cpu",
+    "select_metric": "val_bacc"
   }
 }

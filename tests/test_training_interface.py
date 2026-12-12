@@ -137,6 +137,44 @@ class TestTrainingInterface(unittest.TestCase):
         self.assertIsInstance(code_version(), str)
         self.assertTrue(code_version())
 
+    def test_select_metric_records_all_val_metrics(self):
+        """select_metric 可切换，且每轮都记录 loss / bacc / auc，供复核。"""
+        res = train_source(
+            X=self.X, y=self.y,
+            train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+            model_cfg=MODEL_CFG, train_cfg={**FAST, "select_metric": "val_auc"},
+            input_cfg=INPUT_CFG, source_subjects=["synthetic"],
+            split_id="synthetic_split",
+        )
+        for key in ("val_loss", "val_bacc", "val_auc"):
+            self.assertIn(key, res["history"][0])
+        self.assertEqual(res["meta"]["train_cfg"]["select_metric"], "val_auc")
+
+    def test_unknown_select_metric_rejected(self):
+        with self.assertRaises(ValueError):
+            train_source(
+                X=self.X, y=self.y,
+                train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+                model_cfg=MODEL_CFG, train_cfg={**FAST, "select_metric": "val_f1"},
+                input_cfg=INPUT_CFG,
+            )
+
+    def test_auc_and_bacc_on_known_case(self):
+        """手工核对：完全可分时 AUC=1、bacc=1；全错时 AUC=0。"""
+        from src.training.trainer import _balanced_accuracy, _roc_auc
+
+        labels = np.array([0, 0, 1, 1])
+        self.assertAlmostEqual(_roc_auc(labels, np.array([0.1, 0.2, 0.8, 0.9])), 1.0)
+        self.assertAlmostEqual(_roc_auc(labels, np.array([0.9, 0.8, 0.2, 0.1])), 0.0)
+        # 并列分数：AUC 应为 0.5
+        self.assertAlmostEqual(_roc_auc(labels, np.array([0.5, 0.5, 0.5, 0.5])), 0.5)
+        self.assertAlmostEqual(
+            _balanced_accuracy(labels, np.array([0, 1, 1, 0])), 0.5
+        )
+        self.assertAlmostEqual(
+            _balanced_accuracy(labels, np.array([0, 0, 1, 1])), 1.0
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
