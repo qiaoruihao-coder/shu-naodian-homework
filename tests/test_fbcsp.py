@@ -109,5 +109,54 @@ class TestBaselineEntry(unittest.TestCase):
                         cfg={"fbcsp": {}, "input": {}})
 
 
+class TestInnerCV(unittest.TestCase):
+    """方案 B：只在训练集内部选 m_filters。"""
+
+    TRAIN_IDX = np.array([0, 1, 2, 3, 8, 9, 10, 11])  # 每类 4 个
+
+    def _cfg(self, inner_cv: int = 3) -> dict:
+        cfg = json.loads(
+            (Path(__file__).resolve().parents[1] / "configs/models/fbcsp_lda.json")
+            .read_text(encoding="utf-8")
+        )
+        cfg["input"]["fs"] = FS
+        cfg["input"]["n_channels"] = N_CH
+        cfg["selection"] = {"inner_cv": inner_cv, "m_grid": [1, 2], "seed": 0}
+        return cfg
+
+    def test_selection_runs_and_is_logged(self):
+        X, y = make_data(8)
+        tmp = Path(tempfile.mkdtemp(prefix="b_fbcsp_cv_"))
+        res = train_fbcsp(X=X, y=y, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+                          split_id="synthetic_cv", artifact_path=str(tmp / "fbcsp.pkl"))
+        sel = res["selection"]
+        self.assertIn(sel["selected_m"], (1, 2))
+        self.assertEqual(set(sel["scores"]), {"1", "2"})
+        self.assertEqual(res["meta"]["selection"]["selected_m"], sel["selected_m"])
+        self.assertEqual(res["model"].n_features(), 9 * 2 * sel["selected_m"])
+        self.assertTrue((tmp / "fbcsp.pkl.select_log.json").exists())
+
+    def test_selection_ignores_trials_outside_train_idx(self):
+        """把训练集之外的标签全部翻转，选出的 m 与预测必须完全不变。"""
+        X, y = make_data(8)
+        y_flipped = y.copy()
+        outside = np.setdiff1d(np.arange(len(y)), self.TRAIN_IDX)
+        y_flipped[outside] = 1 - y_flipped[outside]
+
+        r1 = train_fbcsp(X=X, y=y, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+                         split_id="s1")
+        r2 = train_fbcsp(X=X, y=y_flipped, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+                         split_id="s2")
+        self.assertEqual(r1["selection"]["selected_m"], r2["selection"]["selected_m"])
+        np.testing.assert_allclose(
+            r1["model"].predict_proba(X), r2["model"].predict_proba(X), atol=1e-8
+        )
+
+    def test_too_few_samples_per_class_rejected(self):
+        X, y = make_data(2)  # 每类只有 2 个
+        with self.assertRaises(ValueError):
+            train_fbcsp(X=X, y=y, train_idx=np.arange(len(y)), cfg=self._cfg(inner_cv=5))
+
+
 if __name__ == "__main__":
     unittest.main()

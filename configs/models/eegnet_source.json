@@ -15,11 +15,11 @@
     }
   },
   "input": {
-    "_note": "已核实（来源：数据集自带 code/pre-processed/preprocessed.m）：sourcedata 的 BDF 为 64 通道 / 1000 Hz（59 个 EEG + ECG + 4 个眼电）；derivatives 的 .mat 经 pop_select 去掉 5 个非脑电通道、以第 43 导重参考（59→58）、0.5–40 Hz 带通、49–51 Hz 陷波、按 0–4 s 分段、pop_resample 到 250 Hz，故 data 为 58×1000×200（4 s × 250 Hz）。派生数据已滤波，不得重复滤波。模型端要求 128 Hz：0.5–2.5 s 在 250 Hz 下是 500 点，重采样到 128 Hz 得 256 点，kern_length=64 正好覆盖 0.5 s（官方设定）。重采样与裁剪归 A 的预处理，模型端只校验并报错。",
+    "_note": "已核实（来源：数据集自带 code/pre-processed/preprocessed.m）：sourcedata 的 BDF 为 64 通道 / 1000 Hz（59 个 EEG + ECG + 4 个眼电）；derivatives 的 .mat 经 pop_select 去掉 5 个非脑电通道、以第 43 导重参考（59→58）、0.5–40 Hz 带通、49–51 Hz 陷波、按 0–4 s 分段、pop_resample 到 250 Hz，故 data 为 58×1000×200（4 s × 250 Hz）。派生数据已滤波，不得重复滤波。队内 2026-12-12 决定改用 0–4 s 全窗：4 s × 128 Hz = 512 点（tmin=0.0, tmax=4.0）。注意全窗包含提示出现瞬间，可能混入视觉诱发成分，报告里必须注明。重采样与裁剪归 A 的预处理，模型端只校验并报错。",
     "fs": 128,
     "n_channels": 58,
-    "tmin": 0.5,
-    "tmax": 2.5,
+    "tmin": 0.0,
+    "tmax": 4.0,
     "class_order": [0, 1],
     "class_names": ["left", "right"]
   },

@@ -228,6 +228,7 @@ def _cmd_fbcsp(args) -> int:
         split_id=str(split.get("split_id", "unknown")),
         subject=data.get("subject"),
         artifact_path=str(run_dir / "fbcsp.pkl"),
+        log=log,
     )
     _save_json(run_dir / "config_used.json", cfg)
     log(
