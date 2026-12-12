@@ -1,0 +1,65 @@
+{
+  "_note": "C0–C3 候选适配配置。学习率与轮数是待开发组数据确认的初始值；C0 不训练，其 train 为空。所有候选必须指向同一个源检查点。",
+  "model": {
+    "name": "eegnet",
+    "n_classes": 2,
+    "params": {
+      "F1": 8,
+      "D": 2,
+      "F2": 16,
+      "kern_length": 64,
+      "sep_kern": 16,
+      "pool1": 4,
+      "pool2": 8,
+      "dropout": 0.5
+    }
+  },
+  "input": {
+    "_note": "必须与源检查点 configs/models/eegnet_source.json 的输入定义一致；n_channels=58 对应 derivatives 的 .mat，sourcedata BDF 则是 64 通道 / 1000 Hz，二者不可混用。",
+    "fs": 128,
+    "n_channels": 58,
+    "tmin": 0.5,
+    "tmax": 2.5,
+    "class_order": [0, 1],
+    "class_names": ["left", "right"]
+  },
+  "candidates": {
+    "C0": {
+      "trainable": "none",
+      "train": {}
+    },
+    "C1": {
+      "trainable": "fc",
+      "train": {
+        "epochs": 30,
+        "batch_size": 16,
+        "lr": 0.001,
+        "weight_decay": 0.0001,
+        "seed": 0,
+        "device": "cpu"
+      }
+    },
+    "C2": {
+      "trainable": "block2+fc",
+      "train": {
+        "epochs": 30,
+        "batch_size": 16,
+        "lr": 0.0005,
+        "weight_decay": 0.0001,
+        "seed": 0,
+        "device": "cpu"
+      }
+    },
+    "C3": {
+      "trainable": "all",
+      "train": {
+        "epochs": 30,
+        "batch_size": 16,
+        "lr": 0.0001,
+        "weight_decay": 0.0001,
+        "seed": 0,
+        "device": "cpu"
+      }
+    }
+  }
+}

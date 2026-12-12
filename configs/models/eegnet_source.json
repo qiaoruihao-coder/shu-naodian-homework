@@ -1,0 +1,35 @@
+{
+  "_note": "源训练配置。超参数是初始值，需在开发组数据上确认后固定并写回本文件；不要在看过终测结果后修改。",
+  "model": {
+    "name": "eegnet",
+    "n_classes": 2,
+    "params": {
+      "F1": 8,
+      "D": 2,
+      "F2": 16,
+      "kern_length": 64,
+      "sep_kern": 16,
+      "pool1": 4,
+      "pool2": 8,
+      "dropout": 0.5
+    }
+  },
+  "input": {
+    "_note": "官方 EEGNet 假定 128 Hz 输入；窗口 0.5–2.5 s 在 128 Hz 下为 256 点。n_channels=58 对应 derivatives 预处理版的 .mat（data 形状 58×1000×200，即 58 通道 / 250 Hz / 4 s）；若改用 sourcedata 的 BDF（64 通道 / 1000 Hz = 59 EEG + ECG + 4 EOG），通道数与采样率都不同。采用哪个来源由 A 决定，模型端只按配置校验并报错，不静默重采样。",
+    "fs": 128,
+    "n_channels": 58,
+    "tmin": 0.5,
+    "tmax": 2.5,
+    "class_order": [0, 1],
+    "class_names": ["left", "right"]
+  },
+  "train": {
+    "epochs": 100,
+    "batch_size": 32,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "patience": 15,
+    "seed": 0,
+    "device": "cpu"
+  }
+}

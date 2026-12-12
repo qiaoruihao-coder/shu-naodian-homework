@@ -1,0 +1,177 @@
+# B：模型与训练（首次交付）
+
+日期：2026-12-12
+范围：`src/models/`、`src/training/`、`configs/models/`、`tests/`
+状态：接口检查通过；**没有任何真实实验结果**，源训练尚未在真实划分上运行。
+
+## 完成内容
+
+实现了 EEGNet-8,2 主干、C0–C3 冻结规则、共享源训练/候选适配/预测/特征接口与命令行入口。
+
+| 文件 | 作用 |
+| --- | --- |
+| `src/models/eegnet.py` | PyTorch 版 EEGNet-8,2，输入 `(N,1,C,T)`，输出 logits `(N,2)` |
+| `src/models/freeze.py` | C0–C3 冻结规则、BatchNorm 运行统计量固定、模块级 train/eval 切换 |
+| `src/models/__init__.py` | 对外入口 `build_model` / `apply_candidate` / `freeze_bn_running_stats` |
+| `src/training/inputs.py` | 输入检查（类别、采样率、通道数、NaN）与下标检查 |
+| `src/training/checkpoint.py` | 检查点保存/读取、元数据、权重摘要（sha256） |
+| `src/training/trainer.py` | `train_source` / `train_candidate` / `predict_proba` / `extract_features` |
+| `src/training/train.py` | 统一命令行入口：`source` / `adapt` / `predict` 三个子命令 |
+| `configs/models/eegnet_source.json` | 源训练配置（模型、输入定义、超参数） |
+| `configs/models/eegnet_candidates.json` | C0–C3 候选配置（可训练范围与超参数） |
+| `tests/test_models_eegnet.py` | 形状、概率列序、冻结范围、BN 冻结、max_norm、输入校验 |
+| `tests/test_training_interface.py` | 检查点摘要稳定性、C0/C1/C2 权重变化范围、共用源摘要 |
+
+### 官方来源与差异
+
+- 论文：Lawhern et al., EEGNet, arXiv:1611.08024v4；
+  doi:10.1088/1741-2552/aace8c。
+- 官方代码：`https://github.com/vlawhern/arl-eegmodels` 的 `EEGModels.py`
+  （政府部分 CC0 1.0，其余 Apache-2.0），本文档与代码均按该文件的 `EEGNet` 函数核对。
+
+| 项目 | 官方（Keras） | 本实现（PyTorch） | 说明 |
+| --- | --- | --- | --- |
+| 第 1 层时间卷积 | `Conv2D(F1,(1,kernLength),same)` | `Conv2d(1,F1,(1,64),padding="same")` | 一致；默认 `kernLength=64` 对应 128 Hz |
+| 空间卷积 | `DepthwiseConv2D((Chans,1),D)` | `Conv2d(F1,F1*D,(C,1),groups=F1)` | 一致 |
+| 第 2 块 | `SeparableConv2D(F2,(1,16),same)` | 深度 `(1,16)` + 1x1 逐点 | 一致 |
+| 池化 | `(1,4)`、`(1,8)` | `AvgPool2d((1,4))`、`(1,8)` | 一致 |
+| 权重约束 | `max_norm(1.)`、`max_norm(0.25)` | `apply_constraints()` 每次更新后调用 | 数学定义一致；PyTorch 无对应层 |
+| 输出 | `softmax` | logits，softmax 在 `predict_proba` | 交叉熵需要 logits，避免两处各写一遍 |
+| BatchNorm | 默认 `eps=1e-3, momentum=0.99` | 显式设成同值 | PyTorch 默认 `1e-5/0.1`，不显式指定会引入未记录差异 |
+| Dropout | `Dropout(0.5)` 默认 | 0.5，可配置 | 官方提醒 `SpatialDropout2D` 在 SMR 上掉点，未采用 |
+
+默认参数量：58 通道 / 256 点时 2 466 个；63 通道 / 256 点时 2 370 个（实测输出）。
+
+## 实际验证
+
+环境：`C:\Users\13916\anaconda3\envs\BCI\python.exe`，Python 3.13.15，torch 2.14.0+cpu，
+mne 1.13.2，**无 CUDA**。工作副本：`D:\BCI\shu-naodian-homework`。
+
+### 1. 接口测试（synthetic，全部通过）
+
+```powershell
+cd D:\BCI\shu-naodian-homework
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m unittest discover -s tests -t . -v
+```
+
+结果：`Ran 23 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
+C0/C1/C2/C3 可训练参数集合、BN `running_mean` 一步训练后不变、max_norm 生效、
+越界标签 / 缺采样率 / 采样率不符 / NaN / 通道数不符均报错、检查点摘要可复算、
+C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同。
+
+### 2. 真实数据小规模自检（不是实验）
+
+用 `sourcedata` 的 sub-001/ses-01 真实 BDF，取前 120 s 切成 60 个 2 s 窗，
+8–30 Hz 带通 + 平均参考 + 重采样到 128 Hz；**标签是人为交替生成的**，
+只验证管线与接口，不产生任何准确率结论。
+
+```powershell
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source --data <tmp>\data.npz --split <tmp>\split.json --config <tmp>\cfg_source.json --out <tmp>\runs\src_01
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train adapt --data <tmp>\data.npz --source-checkpoint <tmp>\runs\src_01\best.pt --candidate C2 --cal <tmp>\cal.json --config <tmp>\cfg_cand.json --out <tmp>\runs\c2_01
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train predict --data <tmp>\data.npz --checkpoint <tmp>\runs\c2_01\best.pt --split <tmp>\split.json --out <tmp>\runs\c2_01_pred --features
+```
+
+三条命令退出码均为 0，产物：`best.pt` + `best.pt.meta.json` + `history.json` +
+`config_used.json` + `train.log`；`predictions.csv` 列序为
+`run_id,dataset,subject,session,trial_id,y_true,p_left,p_right,y_pred`；
+`features.npy` 形状 `(10, 128)`。C2 适配日志显示可训练参数 6 个（`block2.*` 与 `fc.*`）。
+
+自检中核对到的数据规格（已写进配置注释）：
+
+- **derivatives**（`2C dataset_processeddata/.../*.mat`）：`data` 形状 `(58, 1000, 200)`，
+  即 **58 通道 / 250 Hz / 4 s（1000 点）/ 200 试次**，`labels` 为 `(1, 200)`。
+  方案里写的「58 通道、250 Hz」指的就是这一份。
+- **sourcedata**（`.../eeg/data.bdf`）：**64 通道 / 1000 Hz**，其中 59 个是
+  `task-motorimagery_channels.tsv` 列出的 EEG，另 5 个是 `ECG`、`HEOR`、`HEOL`、`VEOU`、`VEOL`。
+  上一版交接把这两个来源混在一起写了，已按实测更正。
+- 因此：用 derivatives 则 58 通道、0.5–2.5 s 为 250 点，需要重采样到 128 Hz 得 256 点；
+  用 sourcedata 则要先剔 4 个眼电与 1 个心电、带通后再降采样。两条路通道数与预处理都不同，
+  **采用哪一份由 A 定**，模型端只按配置校验并报错，不静默重采样。
+
+## 结果与解释
+
+本次**没有**分类结果、没有 E1/E5 数字，也没有跑真实划分的源训练。
+
+模块怎么用（给同组同学看的简短说明）：
+
+- 输入：`X` 为 `(试次, 通道, 时间点)` 的 float32 数组，`y` 为 0/1（0=左手，1=右手），
+  外加 `fs` 和 A 给的划分下标。模型内部只把它加一维通道变成 `(N,1,C,T)`。
+- 输出：`predict_proba` 给出 `(N,2)` 概率，**第 0 列是左手、第 1 列是右手**，
+  与 `CLASS_ORDER` 严格一致；`extract_features` 给出分类头之前的特征，供 C 的选择器用。
+- 原理：EEGNet 先用 64 点时间卷积学频率相关的波形，再用深度卷积在**每个时间滤波器内部**
+  学空间权重（等价于为每个频带学一组 CSP 式的空间滤波器），第二块用可分离卷积把各频带
+  的特征重新组合，最后线性分类。`max_norm` 约束限制空间滤波器与分类头的权重范数，
+  这是官方实现里防止小样本过拟合的关键一项，缺了它就不是官方 EEGNet。
+- C0–C3：C0 全冻结（等于源模型），C1 只训分类头，C2 放开最后一个特征块 `block2` 加分类头，
+  C3 全网络。所有候选共用同一源检查点，并用 `source_weight_digest` 互相核对；
+  适配阶段 BN 的 `running_mean/var` 不再更新，保证候选之间不用不同的数据统计量。
+
+## 交给谁
+
+### 交给 A（运行源训练）
+
+需要的输入：
+
+1. `data.npz`：`X` `(N,C,T)` float32、`y` `(N,)` int（0/1）、`subject`、`session`、
+   `trial_id`、`fs`。若你直接给数组，也可以调 `src.training.train_source(X=..., y=..., ...)`。
+2. `split.json`：`{"split_id", "train_idx", "val_idx", "test_idx"}`。**划分必须由你给**，
+   B 不会自己切数据；`val_idx` 用于源训练早停，`test_idx` 留给评估端。
+3. 通道清单与采样率：决定 `configs/models/eegnet_source.json` 里的 `n_channels` 与 `fs`。
+
+命令（已验证可跑的形态，参数路径换成你的真实划分文件）：
+
+```powershell
+C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
+  --data <你的 data.npz> --split <你的 split.json> `
+  --config configs/models/eegnet_source.json --out runs/A/src_01
+```
+
+验收条件：`runs/A/src_01/best.pt.meta.json` 里 `source_subjects` 不含任何外层留出被试、
+`split_id` 与你的划分一致、`weight_digest` 已记录；把该摘要回填给 B，B 用它跑 C1–C3。
+
+### 交给 C（检查模型）
+
+- 入口：`build_model` / `predict_proba` / `extract_features`；概率列序固定 0=左、1=右。
+- 需要你确认的点：特征维度 `F2*T/32`（128 Hz、2 s 时是 128 维）是否满足选择器特征需求；
+  C2 的「最后一个特征模块」命名为 `block2`，换 Conformer 时需重新指定并重测。
+
+### 交给 D（检查比较条件）
+
+- 四个候选的差异只有可训练参数范围与学习率，源检查点、校准样本、预处理必须一致；
+  检查点里 `source_weight_digest` 相同才算同源。
+- `results.csv` 的指标由 D 计算，B 只产出 `predictions.csv`，不预先写任何分数。
+
+## 剩余问题
+
+1. **数据来源待 A 定**：derivatives 是 58 通道 / 250 Hz 的 .mat，sourcedata 是 64 通道 /
+   1000 Hz 的 BDF，两者通道数、采样率、是否已去伪迹都不同。需要 A 明确用哪一份并给出通道清单、
+   事件零点与会话日期；在此基础上 `n_channels`、`fs` 才能最终写死。
+2. **128 Hz 归属**：重采样属于 A 的预处理；B 只在模型端报错，不会偷偷重采样。
+   若团队决定保持 250 Hz，需同时改 `kern_length`（官方建议取采样率一半）并重测。
+3. **本机没有 git**：`code_version` 目前记录为 `unknown(no-git)`。请在有 git 的环境设置
+   `GIT_COMMIT` 环境变量或在装好 git 后重跑，否则「代码版本」这一项无法对应。
+   另外 `raw.githubusercontent.com` 与本机 curl 不通，本次是通过 GitHub API 取回的仓库内容，
+   与远端 `main` 的提交为 `3459d52`。
+4. **尚未实现**：FBCSP + LDA、Conformer/E5、E1 汇总、真实首日折外预测。
+   这些都依赖 A 的划分与预算样本，等接口到位再做。
+5. 超参数（学习率、轮数、dropout）全部是初始值，必须在开发组数据上确认后固定并写回配置，
+   当前数字不能当成结论。
+
+## PR 草稿
+
+标题：`feat(models): EEGNet-8,2 主干与 C0–C3 共享训练接口`
+
+内容：
+
+- 新增 `src/models/eegnet.py`：按 `vlawhern/arl-eegmodels` 的 `EEGModels.py` 复现 EEGNet-8,2，
+  含 `max_norm(1.0)/(0.25)` 约束与 Keras 一致的 BN 超参；输出 logits。
+- 新增 `src/models/freeze.py`：C0–C3 冻结范围、BN 运行统计量固定；最后特征模块由模型声明。
+- 新增 `src/training/`：输入校验、检查点（含权重摘要与元数据）、源训练/候选适配/概率与特征接口、
+  统一命令行入口 `python -m src.training.train {source,adapt,predict}`。
+- 新增 `configs/models/eegnet_source.json`、`eegnet_candidates.json`：超参数为待开发组确认的初始值。
+- 新增 23 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
+  检查点与预测导出；这些都不是实验结果。
+- 限制：未在真实划分上训练；`n_channels`/`fs` 待 A 核实；本机无 git，`code_version` 记为
+  `unknown(no-git)`。
+
+由 B 本人执行提交、推送与 PR，本文件仅作描述草稿。
