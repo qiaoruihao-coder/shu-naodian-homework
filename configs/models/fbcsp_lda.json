@@ -1,0 +1,34 @@
+{
+  "_note": "传统基线 FBCSP + LDA（Ang et al. 2008）。用于和 EEGNet/C0–C3 对照，不是本项目的主模型。输入与 EEGNet 共用 A 的数据与划分；derivatives 已做 0.5–40 Hz 带通，故频带只取 4–40 Hz，不重复滤波。协议（方案 B）：只在训练集内部做分层 5 折选 m_filters，频带固定 9 段，LDA 收缩固定 auto；测试集不参与任何选择。",
+  "input": {
+    "_note": "与 EEGNet 配置一致：58 通道、128 Hz、0–4 s 全窗（512 点，tmin=0.0, tmax=4.0）。若 A 不重采样到 128 Hz，需同步改 fs 与 bands 上界（必须 < fs/2）。",
+    "fs": 128,
+    "n_channels": 58,
+    "tmin": 0.0,
+    "tmax": 4.0
+  },
+  "fbcsp": {
+    "bands": [
+      [4, 8],
+      [8, 12],
+      [12, 16],
+      [16, 20],
+      [20, 24],
+      [24, 28],
+      [28, 32],
+      [32, 36],
+      [36, 40]
+    ],
+    "m_filters": 2,
+    "reg": 1e-06,
+    "shrinkage": "auto",
+    "bandpass_order": 4
+  },
+  "selection": {
+    "_note": "inner_cv>=2 时启用内层交叉验证；只在外层训练集内划分，绝不碰 test_idx。分数相同取更小的 m。",
+    "inner_cv": 5,
+    "m_grid": [1, 2, 3, 4],
+    "seed": 0
+  },
+  "seed": 0
+}
