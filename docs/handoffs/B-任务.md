@@ -47,8 +47,8 @@
 | BatchNorm | 默认 `eps=1e-3, momentum=0.99` | 显式设成同值 | PyTorch 默认 `1e-5/0.1`，不显式指定会引入未记录差异 |
 | Dropout | `Dropout(0.5)` 默认 | 0.5，可配置 | 官方提醒 `SpatialDropout2D` 在 SMR 上掉点，未采用 |
 
-默认参数量（实测输出）：58 通道 / 512 点（0–4 s @128 Hz）时 2 546 个；
-63 通道 / 512 点时 2 626 个；58 通道 / 256 点时 2 290 个。
+默认参数量（实测输出）：**62 通道 / 512 点（OpenBMI）时 2 610 个**；
+58 通道 / 512 点时 2 546 个；58 通道 / 256 点时 2 290 个。
 
 ## 实际验证
 
@@ -62,7 +62,7 @@ cd D:\BCI\shu-naodian-homework
 C:\Users\13916\anaconda3\envs\BCI\python.exe -m unittest discover -s tests -t . -v
 ```
 
-结果：`Ran 38 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
+结果：`Ran 50 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
 C0/C1/C2/C3 可训练参数集合、BN `running_mean` 一步训练后不变、max_norm 生效、
 越界标签 / 缺采样率 / 采样率不符 / NaN / 通道数不符均报错、检查点摘要可复算、
 C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同、
@@ -89,22 +89,44 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train predict --dat
 `run_id,dataset,subject,session,trial_id,y_true,p_left,p_right,y_pred`；
 `features.npy` 形状 `(10, 128)`。C2 适配日志显示可训练参数 6 个（`block2.*` 与 `fc.*`）。
 
-自检中核对到的数据规格（已写进配置注释）：
+### 3. 当前主数据：OpenBMI（SHU 降为备选）
 
-- **依据**：数据集自带脚本 `code/pre-processed/preprocessed.m`，逐行核对：
-  `pop_select` 去掉 `ECG/HEOR/HEOL/VEOU/VEOL` → 64 减 5 = 59；
-  `pop_reref(EEG, 43)` 以第 43 导为参考、该导不再作为独立通道 → 58；
-  `pop_eegfiltnew(0.5–40 Hz)` + `pop_eegfiltnew(49–51 Hz 陷波)`；
-  `pop_epoch([0 4])` → 每试次 4 秒；`pop_resample(EEG, 250)` → **250 Hz**。
-- **derivatives**（`.mat`）：`data` 形状 `(58, 1000, 200)` = **58 通道 / 250 Hz / 4 s（1000 点）/ 200 试次**，
-  `labels` 为 `(1, 200)`，取值 1/2。153 个文件里 148 个是 200 试次，4 个是 199，1 个是 195，
-  **不能把试次数写死 200**。
-- **sourcedata**（`.bdf`）：**64 通道 / 1000 Hz**（`task-motorimagery_eeg.json` 的 `SamplingFrequency` 也是 1000），
-  59 个 EEG + 1 个 ECG + 4 个眼电。
-- **对 A 的硬约束**：derivatives 已经带通、陷波、去基线、重参考，**不得再滤一次波**；
-  **队内 2026-12-12 决定改用 0–4 s 全窗**（`tmin=0.0, tmax=4.0`）：4 s × 128 Hz = **512 点**。
-  注意全窗包含提示出现瞬间，可能混入视觉诱发成分，报告必须注明这一局限。
-  重采样与裁剪属 A 的预处理，B 只校验并报错。
+队内已把主数据从 SHU 换成 OpenBMI（`docs/OPENBMI.md`），B 的输入定义随之改为：
+
+| 项目 | OpenBMI 协议 |
+| --- | --- |
+| 数据 | `EEG_MI_train`（离线），54 人、两天；**只用第一天校准、第二天评分** |
+| 通道 / 采样率 | **62 通道**，1000 Hz 重采样到 **128 Hz** |
+| 时间窗 | 提示后 **0–4 s 全窗**，每试次 **512 点** |
+| 标签 | 0=左、1=右（原始 1 右 / 2 左已转换） |
+| 标准化 | **EEGNet `normalize=True`**（逐试次逐通道）；**FBCSP `normalize=False`** |
+| 预算 | 每类 5 / 10 / 20 / 50，主预算 10 |
+
+加载由 A 的 `src/openbmi.py::load_session` 负责，B 不重复实现。**不得复用 SHU 旧权重**，
+OpenBMI 源模型必须重新训练。
+
+SHU 的旧核对结论保留在下方，仅作备选补充，不再作为主协议：
+
+- derivatives 为 58 通道 / 250 Hz / 4 s（1000 点），已带通 0.5–40 Hz 与陷波；
+  sourcedata 为 64 通道 / 1000 Hz（59 EEG + ECG + 4 眼电）。
+
+### 4. OpenBMI 输入对齐（本次改动）
+
+- 三个配置的 `input` 增加 `normalize` 字段（EEGNet `true`、FBCSP `false`），
+  并写入检查点元数据的 `input_spec`，便于 D 核对"这份权重用的是哪种输入"。
+- 新增 `check_normalization`：声明 `normalize=True` 时，逐试次逐通道均值应≈0、标准差应≈1，
+  否则直接报错（防止把原始幅值数据喂给 EEGNet）；`normalize=False` 时只记录不拦截。
+- 新增 62 通道 / 512 点测试：前向形状、反向梯度有限、可训练参数齐全。
+
+验证结果（本次实际运行）：
+
+- `Ran 50 tests ... OK`（含 A 新增的 openbmi / selection 测试）。
+- 用 62 通道 / 512 点的 **synthetic** 数据跑通 `source → adapt C1 → predict`：
+  源训练 2 轮后提前停止、权重摘要 `1c4452f8...`；C1 可训练参数 2 个；
+  `predictions.csv` 20 条、`features.npy` 形状 `(20, 256)`。
+- **没有真实 OpenBMI 数据**：本机 `D:\BCI\data` 下只有 SHU，缺
+  `sess01_subj01_EEG_MI.mat` / `sess02_subj01_EEG_MI.mat`，因此真实数据的
+  前向/反向/权重恢复检查尚未做，见"剩余问题"。
 
 ### 3. FBCSP + LDA 基线（协议 B 已定稿）
 
@@ -173,9 +195,10 @@ FBCSP 明显过拟合；ses-01+02 → ses-03 训练 0.938 / 测试 0.495，跨�
    `trial_id`、`fs`。若你直接给数组，也可以调 `src.training.train_source(X=..., y=..., ...)`。
 2. `split.json`：`{"split_id", "train_idx", "val_idx", "test_idx"}`。**划分必须由你给**，
    B 不会自己切数据；`val_idx` 用于源训练早停，`test_idx` 留给评估端。
-3. 预处理版本：derivatives 已带通 0.5–40 Hz、陷波 49–51 Hz、去基线、以第 43 导重参考，
-   **不要重复滤波**；只需裁 0–4 s 并重采样到 128 Hz（512 点）。`n_channels=58`、`fs=128` 已按
-   `code/pre-processed/preprocessed.m` 核实，若你决定改用 sourcedata，请先告诉我，我改配置。
+3. 预处理版本（OpenBMI）：A 用 `src/openbmi.py::load_session` 输出
+   `(试次, 62, 512)`、128 Hz、标签 0/1；**EEGNet 用 `normalize=True` 的输出，
+   FBCSP 用 `normalize=False` 的输出**（两个方法不能共用同一份标准化片段）。
+   `n_channels=62`、`fs=128` 已写进配置，与 A 的加载器一致；若加载器口径变化，请先通知 B。
 
 命令（已验证可跑的形态，参数路径换成你的真实划分文件）：
 
@@ -191,7 +214,7 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 ### 交给 C（检查模型）
 
 - 入口：`build_model` / `predict_proba` / `extract_features`；概率列序固定 0=左、1=右。
-- 需要你确认的点：特征维度 `F2*T/32`（128 Hz、2 s 时是 128 维）是否满足选择器特征需求；
+- 需要你确认的点：特征维度 `F2*T/32`（128 Hz、4 s 时是 **256 维**）是否满足选择器特征需求；
   C2 的「最后一个特征模块」命名为 `block2`，换 Conformer 时需重新指定并重测。
 
 ### 交给 D（检查比较条件）
@@ -204,9 +227,11 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 
 ## 剩余问题
 
-1. **会话日期待核实**：derivatives 的通道数、采样率、滤波链已按 `preprocessed.m` 核实（58 / 250 Hz / 4 s），
-   但它是"第几次采集"与"哪一天"的对应关系还没有证据，跨日结论必须先核对。
-   另外 2C 的被试数：`preprocessed.m` 与 `transform.py` 都写 51，数据集 README 写 52/53，需 A 定稿。
+1. **缺 OpenBMI 真实数据**：本机只有 SHU。需要 `sess01_subj01_EEG_MI.mat` 与
+   `sess02_subj01_EEG_MI.mat` 才能做任务书要求的"真实数据前向/反向/权重恢复"检查。
+   数据来源 doi:10.5524/100542；被试名单与文件摘要由 A 维护，B 只读第 1 人。
+2. **OpenBMI 源权重尚未训练**：必须等 A 用 62 通道数据跑出源检查点，B 才能跑 C1–C3；
+   旧 SHU 权重按要求不得复用。
 2. **128 Hz 归属**：重采样属于 A 的预处理；B 只在模型端报错，不会偷偷重采样。
    若团队决定保持 250 Hz，需同时把 `kern_length` 改成 125（官方建议取采样率一半）并重测。
 3. **本机没有 git**（首次提交时）：`code_version` 记为 `unknown(no-git)`。请在有 git 的环境设置
@@ -220,28 +245,21 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 6. 超参数（学习率、轮数、dropout、FBCSP 频带）全部是初始值，必须在开发组数据上确认后固定并写回配置，
    当前数字不能当成结论。
 
-## PR 草稿
+## PR 草稿（本轮：OpenBMI 对齐）
 
-标题：`feat(models): EEGNet-8,2 主干与 C0–C3 共享训练接口`
+标题：`feat(models): 对齐 OpenBMI 输入（62 通道/512 点）与 normalize 开关`
 
 内容：
 
-- 新增 `src/models/eegnet.py`：按 `vlawhern/arl-eegmodels` 的 `EEGModels.py` 复现 EEGNet-8,2，
-  含 `max_norm(1.0)/(0.25)` 约束与 Keras 一致的 BN 超参；输出 logits。
-- 新增 `src/models/freeze.py`：C0–C3 冻结范围、BN 运行统计量固定；最后特征模块由模型声明。
-- 新增 `src/training/`：输入校验、检查点（含权重摘要与元数据）、源训练/候选适配/概率与特征接口、
-  早停指标可配置（`val_loss`/`val_auc`/`val_bacc`，每轮三项都记录）、
-  统一命令行入口 `python -m src.training.train {source,adapt,fbcsp,predict}`。
-- 新增 `src/models/fbcsp.py` + `src/training/baseline.py` + `configs/models/fbcsp_lda.json`：
-  传统基线（9 频带 CSP + 对数方差 + 收缩 LDA），与 EEGNet 共用输入与 `predictions.csv` 列序。
-  协议 B 已写入配置：只用训练集内部 5 折选 `m_filters`，LDA 收缩固定 `auto`，选择过程写入
-  `*.select_log.json`，并有测试保证测试集不参与选参。
-- 新增 `configs/models/eegnet_source.json`、`eegnet_candidates.json`：超参数为待开发组确认的初始值；
-  输入定义已按数据集自带 `preprocessed.m` 核实为 derivatives 的 58 通道 / 250 Hz / 4 s；
-  **队内决定 0–4 s 全窗**（`tmin=0.0, tmax=4.0`），重采样到 128 Hz 后为 512 点。
-- 新增 38 个接口测试（synthetic），并在真实 sub-001 数据上跑通 60 个 2 s 窗的前向、两步训练、
-  检查点与预测导出，以及 FBCSP 的内层选参 + 拟合并导出预测；这些都不是实验结果。
-- 限制：未在真实划分上训练；会话日期与被试数待 A 核实；
-  首次提交时本机无 git，`code_version` 记为 `unknown(no-git)`。
+- `configs/models/*.json`：输入改为 OpenBMI 口径——62 通道、128 Hz、0–4 s（512 点）；
+  新增 `normalize` 字段，EEGNet `true`、FBCSP `false`。
+- `src/training/inputs.py`：新增 `check_normalization`；声明 `normalize=True` 时校验
+  逐试次逐通道均值≈0、标准差≈1，不达标直接报错，防止把原始幅值数据喂给 EEGNet。
+- `src/training/trainer.py`、`baseline.py`：训练/适配/基线入口读取并校验 `normalize`，
+  写入检查点 `input_spec`，便于 D 核对"这份权重用的哪种输入"。
+- `tests/`：新增 62 通道 / 512 点前向+反向测试、normalize 报错与通过用例；全套 50 个通过。
+- 验证：用 62 通道 / 512 点的 synthetic 数据跑通 `source → adapt C1 → predict`；
+  真实 OpenBMI 数据未到位，前向/反向/恢复检查待补。
+- 限制：不得复用 SHU 旧权重；真实源训练需等 A 的 `EEGNet` 62 通道源检查点与划分。
 
 由 B 本人执行提交、推送与 PR，本文件仅作描述草稿。

@@ -72,3 +72,27 @@ def check_indices(indices: np.ndarray, n: int, name: str = "索引") -> np.ndarr
     if np.unique(idx).size != idx.size:
         raise ValueError(f"{name} 含重复下标")
     return idx.astype(np.int64)
+
+
+def check_normalization(
+    X: np.ndarray, expected: bool, *, tol: float = 0.05, name: str = "数据"
+) -> None:
+    """按 OpenBMI 协议核对输入是否已"逐试次逐通道标准化"。
+
+    - EEGNet 要求 ``normalize=True``：每个试次的每个通道均值 0、标准差 1；
+    - FBCSP 要求 ``normalize=False``：保留原始幅值，频带能量才有意义。
+
+    只有 ``expected=True`` 时能可靠校验（未标准化数据没有固定特征可断言），
+    因此 ``expected=False`` 直接放行，只在元数据里记录以便追溯。
+    """
+    if not expected:
+        return
+    arr = np.asarray(X, dtype=np.float64)
+    mean = np.abs(arr.mean(axis=-1))
+    std = np.abs(arr.std(axis=-1) - 1.0)
+    if mean.max() > tol or std.max() > tol:
+        raise ValueError(
+            f"{name} 声明为已逐试次标准化，但实测 |均值| 最大 {mean.max():.3f}、"
+            f"|标准差-1| 最大 {std.max():.3f}（容差 {tol}）。"
+            "请确认没有误用 normalize=False 的片段。"
+        )

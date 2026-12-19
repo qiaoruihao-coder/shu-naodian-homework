@@ -137,6 +137,29 @@ class TestTrainingInterface(unittest.TestCase):
         self.assertIsInstance(code_version(), str)
         self.assertTrue(code_version())
 
+    def test_normalize_declared_but_data_raw_rejected(self):
+        """声明 normalize=True 但喂的是原始幅值数据 → 必须报错，而不是悄悄训练。"""
+        with self.assertRaises(ValueError):
+            train_source(
+                X=self.X, y=self.y,
+                train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+                model_cfg=MODEL_CFG, train_cfg=FAST,
+                input_cfg={**INPUT_CFG, "normalize": True},
+            )
+
+    def test_normalized_data_passes_and_is_recorded(self):
+        Xn = self.X.astype(np.float64)
+        Xn = (Xn - Xn.mean(axis=-1, keepdims=True)) / (
+            Xn.std(axis=-1, keepdims=True) + 1e-8
+        )
+        res = train_source(
+            X=Xn.astype(np.float32), y=self.y,
+            train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+            model_cfg=MODEL_CFG, train_cfg=FAST,
+            input_cfg={**INPUT_CFG, "normalize": True},
+        )
+        self.assertTrue(res["meta"]["input_spec"]["normalize"])
+
     def test_select_metric_records_all_val_metrics(self):
         """select_metric 可切换，且每轮都记录 loss / bacc / auc，供复核。"""
         res = train_source(

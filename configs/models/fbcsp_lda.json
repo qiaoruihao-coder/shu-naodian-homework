@@ -5,7 +5,8 @@
     "fs": 128,
     "n_channels": 62,
     "tmin": 0.0,
-    "tmax": 4.0
+    "tmax": 4.0,
+    "normalize": false
   },
   "fbcsp": {
     "bands": [
