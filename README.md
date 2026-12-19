@@ -35,7 +35,7 @@ git pull --ff-only origin main
 git switch -c feature/A-data-loader
 ```
 
-当前没有可运行的训练入口，不执行虚构的安装或训练命令。A、B 完成并验证环境与入口后，再补充安装、训练和复现命令。
+先看 [OpenBMI 主实验协议与复跑命令](docs/OPENBMI.md)。A 负责开发组清单和划分；B 复用已有训练接口，C 复用已有选择器，D 可同步准备评分检查。
 
 ## 协作文档
 
@@ -43,7 +43,7 @@ git switch -c feature/A-data-loader
 - [共享接口与目录归属](docs/CONTRACTS.md)
 - [交接记录模板](docs/HANDOFF_TEMPLATE.md)
 
-下列 `src/`、`configs/` 和结果路径是拟定布局，尚未创建对应实现。各角色优先沿用仓库实际已有代码，不另建平行项目。
+已有 `src/openbmi.py`、`src/models/`、`src/training/` 和 `src/selection/`。单人数据检查不等于批量实验完成。正式评估以冻结后的名单和配置为准。
 
 ## 研究方案
 

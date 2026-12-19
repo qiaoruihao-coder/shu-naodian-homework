@@ -1,6 +1,6 @@
 # 编程助手协作规则
 
-先读 README.md、docs/CONTRACTS.md 和当前角色任务书。阅读实际代码、git status 和差异后再修改，保留成员已有改动。当前为文档起步仓库，不把设计路径当成已有功能。
+先读 README.md、docs/CONTRACTS.md 和当前角色任务书。阅读实际代码、git status 和差异后再修改，保留成员已有改动。必读 docs/OPENBMI.md。OpenBMI 为主数据集。两天只读 EEG_MI_train，第一天校准，第二天评分。62 通道、128 Hz、提示后 0–4 秒。每类主预算 10，另测 5、20、50。只用开发组，未冻结名单不得读取封存数据。沿用 src/openbmi.py、src/training 和 src/selection。旧 SHU 交接与 2a 预实验只供追溯。
 
 ## 工作范围
 

@@ -1,9 +1,9 @@
 {
-  "_note": "传统基线 FBCSP + LDA（Ang et al. 2008）。用于和 EEGNet/C0–C3 对照，不是本项目的主模型。输入与 EEGNet 共用 A 的数据与划分；derivatives 已做 0.5–40 Hz 带通，故频带只取 4–40 Hz，不重复滤波。协议（方案 B）：只在训练集内部做分层 5 折选 m_filters，频带固定 9 段，LDA 收缩固定 auto；测试集不参与任何选择。",
+  "_note": "传统基线 FBCSP + LDA（Ang et al. 2008）。用于和 EEGNet/C0–C3 对照，不是本项目的主模型。输入与 EEGNet 共用 A 的数据与划分；OpenBMI 原始离线段重采样后使用 4–40 Hz 滤波器组。协议（方案 B）：只在训练集内部做分层 5 折选 m_filters，频带固定 9 段，LDA 收缩固定 auto；测试集不参与任何选择。",
   "input": {
-    "_note": "与 EEGNet 配置一致：58 通道、128 Hz、0–4 s 全窗（512 点，tmin=0.0, tmax=4.0）。若 A 不重采样到 128 Hz，需同步改 fs 与 bands 上界（必须 < fs/2）。",
+    "_note": "OpenBMI 离线 EEG，提示后 0–4 秒，62 通道，1000 Hz 重采样到 128 Hz，每试次 512 点。输入未经逐试次标准化的片段，滤波器组在模型端执行。",
     "fs": 128,
-    "n_channels": 58,
+    "n_channels": 62,
     "tmin": 0.0,
     "tmax": 4.0
   },

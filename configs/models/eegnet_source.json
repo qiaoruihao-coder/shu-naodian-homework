@@ -15,9 +15,9 @@
     }
   },
   "input": {
-    "_note": "已核实（来源：数据集自带 code/pre-processed/preprocessed.m）：sourcedata 的 BDF 为 64 通道 / 1000 Hz（59 个 EEG + ECG + 4 个眼电）；derivatives 的 .mat 经 pop_select 去掉 5 个非脑电通道、以第 43 导重参考（59→58）、0.5–40 Hz 带通、49–51 Hz 陷波、按 0–4 s 分段、pop_resample 到 250 Hz，故 data 为 58×1000×200（4 s × 250 Hz）。派生数据已滤波，不得重复滤波。队内 2026-12-12 决定改用 0–4 s 全窗：4 s × 128 Hz = 512 点（tmin=0.0, tmax=4.0）。注意全窗包含提示出现瞬间，可能混入视觉诱发成分，报告里必须注明。重采样与裁剪归 A 的预处理，模型端只校验并报错。",
+    "_note": "OpenBMI 离线 EEG，提示后 0–4 秒，62 通道，1000 Hz 重采样到 128 Hz，每试次 512 点。逐试次逐通道标准化。全窗可能包含提示诱发成分。",
     "fs": 128,
-    "n_channels": 58,
+    "n_channels": 62,
     "tmin": 0.0,
     "tmax": 4.0,
     "class_order": [0, 1],

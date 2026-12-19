@@ -15,13 +15,11 @@
     }
   },
   "input": {
-    "_note": "必须与源检查点 configs/models/eegnet_source.json 的输入定义一致。derivatives 为 58 通道 / 250 Hz / 4 s（1000 点），已做 0.5–40 Hz 带通与 49–51 Hz 陷波，不得重复滤波；队内已定 0–4 s 全窗：4 s × 128 Hz = 512 点（tmin=0.0, tmax=4.0）。",
+    "_note": "OpenBMI 离线 EEG，提示后 0–4 秒，62 通道，1000 Hz 重采样到 128 Hz，每试次 512 点。逐试次逐通道标准化。全窗可能包含提示诱发成分。",
     "fs": 128,
-    "n_channels": 58,
+    "n_channels": 62,
     "tmin": 0.0,
     "tmax": 4.0,
-    "tmin": 0.5,
-    "tmax": 2.5,
     "class_order": [0, 1],
     "class_names": ["left", "right"]
   },
