@@ -1,0 +1,23 @@
+{
+  "_note": "E3 监督来源对照：cross_day / same_day / shuffle。参数为结构性初始值，需在开发组数据上确认后冻结；shuffle 的实际置换由运行器按 seed 写入 permutation.json。只能使用开发组历史被试，held-out 被试不进入选择器拟合。",
+  "defaults": {
+    "alpha": 1.0,
+    "repeats": 32,
+    "penalty": 1.0,
+    "threshold": 0.0
+  },
+  "experiments": {
+    "cross_day": {
+      "supervision": "cross_day",
+      "drop": null
+    },
+    "same_day": {
+      "supervision": "same_day",
+      "drop": null
+    },
+    "shuffle": {
+      "supervision": "shuffle",
+      "drop": null
+    }
+  }
+}
