@@ -18,7 +18,7 @@ from sklearn.model_selection import StratifiedKFold
 
 from src.models.fbcsp import FBCSPLDA
 from src.training.checkpoint import build_meta, sha256_file
-from src.training.inputs import check_dataset, check_indices
+from src.training.inputs import check_dataset, check_indices, check_normalization
 from src.training.trainer import _balanced_accuracy
 
 
@@ -97,6 +97,8 @@ def train_fbcsp(
     n_channels = input_cfg.get("n_channels", int(X.shape[1]))
     check_dataset(X, y, fs=fs, expected_fs=fs, n_channels=n_channels, name="FBCSP 训练数据")
     train_idx = check_indices(train_idx, len(y), "train_idx")
+    normalize = bool(input_cfg.get("normalize", False))
+    check_normalization(X[train_idx], normalize, name="FBCSP 训练数据")
 
     seed = int(cfg.get("seed", 0))
     np.random.seed(seed)
@@ -138,6 +140,7 @@ def train_fbcsp(
             "n_samples": int(X.shape[2]),
             "n_classes": 2,
             "fs": fs,
+            "normalize": normalize,
             "shape": "N,C,T",
             "class_order": [0, 1],
         },

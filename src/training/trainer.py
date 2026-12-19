@@ -27,7 +27,12 @@ import torch.nn as nn
 
 from src.models import apply_candidate, build_model, freeze_bn_running_stats, set_train_mode
 from src.training.checkpoint import build_meta, load_checkpoint, read_meta, save_checkpoint
-from src.training.inputs import CLASS_ORDER, check_dataset, check_indices
+from src.training.inputs import (
+    CLASS_ORDER,
+    check_dataset,
+    check_indices,
+    check_normalization,
+)
 
 
 @dataclass
@@ -245,6 +250,10 @@ def train_source(
     if np.intersect1d(train_idx, val_idx).size:
         raise ValueError("train_idx 与 val_idx 有交集，划分泄漏")
 
+    normalize = input_cfg.get("normalize")
+    if normalize is not None:
+        check_normalization(X[train_idx], bool(normalize), name="源训练数据")
+
     cfg = TrainConfig.from_dict(train_cfg)
     torch.manual_seed(cfg.seed)
     model = build_model(model_cfg, n_channels=int(X.shape[1]), n_samples=int(X.shape[2]))
@@ -258,13 +267,15 @@ def train_source(
             sorted({str(s) for s in np.unique(subject[train_idx])})
             if subject is not None else ["unknown"]
         )
+    input_spec = model.input_spec(fs=fs)
+    input_spec["normalize"] = normalize
     meta = build_meta(
         model_name=model_cfg.get("name", "eegnet"),
         model_params=getattr(model, "model_params", {}),
         source_subjects=source_subjects,
         split_id=split_id,
         seeds={"pretrain_seed": cfg.seed},
-        input_spec=model.input_spec(fs=fs),
+        input_spec=input_spec,
         candidate="source",
         extra={
             "train_cfg": {
@@ -312,6 +323,8 @@ def train_candidate(
     if int(X.shape[2]) != n_samples:
         raise ValueError(f"适配数据时间点 {X.shape[2]} 与源模型输入 {n_samples} 不一致")
     cal_idx = check_indices(cal_idx, len(y), "cal_idx")
+    if spec.get("normalize") is not None:
+        check_normalization(X[cal_idx], bool(spec["normalize"]), name="适配数据")
 
     cfg = TrainConfig.from_dict(train_cfg)
     torch.manual_seed(cfg.seed)
