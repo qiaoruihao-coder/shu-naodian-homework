@@ -1,0 +1,37 @@
+{
+  "_note": "E4 设计消融：关闭稳定性惩罚，并分别移除 score、disagreement、separation、drift。全部使用 C 的 run_fold 开关，不复制算法。drop=separation/drift 需要输入 v2 特征（Calibration 提供 separation 与 drift），v1 输入应只运行 full/no_penalty/drop_score/drop_disagreement。参数为结构性初始值，需在开发组数据上确认后冻结。",
+  "defaults": {
+    "alpha": 1.0,
+    "repeats": 32,
+    "penalty": 1.0,
+    "threshold": 0.0
+  },
+  "experiments": {
+    "full": {
+      "supervision": "cross_day",
+      "drop": null,
+      "penalty": 1.0
+    },
+    "no_penalty": {
+      "supervision": "cross_day",
+      "drop": null,
+      "penalty": 0.0
+    },
+    "drop_score": {
+      "supervision": "cross_day",
+      "drop": "score"
+    },
+    "drop_disagreement": {
+      "supervision": "cross_day",
+      "drop": "disagreement"
+    },
+    "drop_separation": {
+      "supervision": "cross_day",
+      "drop": "separation"
+    },
+    "drop_drift": {
+      "supervision": "cross_day",
+      "drop": "drift"
+    }
+  }
+}
