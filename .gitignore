@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 本地数据与权重（不提交 MAT、checkpoint、本机路径产物）
+/data/
+*.mat
+*.npz
+*.pth
+*.pt
+splits/manifest/
