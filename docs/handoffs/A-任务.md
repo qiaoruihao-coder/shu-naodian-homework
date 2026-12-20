@@ -88,16 +88,21 @@ py -m src.data.manifest --root "F:\eeg MI"
 ### data.npz 导出结果（开发组，标准化分支）
 
 ```powershell
+# EEGNet：逐试次逐通道标准化，默认 splits/data.npz
 py -m src.data.export_npz --root "F:\eeg MI"
 # n_trials 7600 / shape [7600,62,512] / left 3800 / right 3800 / subjects 38
 # sessions: {1: 3800, 2: 3800} / normalize=true / out splits\data.npz
+
+# FBCSP：未标准化片段，默认 splits/data_raw.npz（与 EEGNet 文件名分开，避免覆盖）
+py -m src.data.export_npz --root "F:\eeg MI" --raw
 ```
 
-> `data.npz`、`splits/manifest/` 与 MAT 均为本机产物，不入库；交付时经群文件/网盘单独交 B/D。
+> `data.npz`、`data_raw.npz`、`splits/manifest/` 与 MAT 均为本机产物，不入库；交付时经群文件/网盘单独交 B/D。
 
-- 字段：`X`(float32)、`y`(int64, 0/1)、`subject_id`、`session`、`trial_id`、`fs=128`、`channels`(62)、`dataset="OpenBMI"`；
-- 校验：X 全部有限值，trial_id 唯一；被试集合与配置 dev 一致，封存 16 人未误入；
-- 标准化：默认逐试次逐通道 z-score（EEGNet 用）；FBCSP 未标准化片段可用 `--raw` 另行导出。
+- 字段：`X`(float32)、`y`(int64, 0/1)、`subject_id`、`session`、`trial_id`、`fs=128`、`channels`(62)、`normalize`(bool)、`dataset="OpenBMI"`；
+- 校验：X 全部有限值，trial_id 唯一；X/y/subject_id/session/trial_id 长度完全一致；被试集合与配置 dev 一致，封存 16 人强制隔离，手动指定编号也拒绝读取；
+- 标准化：默认逐试次逐通道 z-score（EEGNet 用）；FBCSP 未标准化片段用 `--raw` 导出。
+- QC 存在失败被试时，`manifest` 命令返回非零退出码。
 
 ### 未运行 / 受限项
 

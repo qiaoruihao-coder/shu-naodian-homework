@@ -1,5 +1,6 @@
 """Synthetic OpenBMI manifest/QC contract tests. No participant data, no performance claims."""
 import csv
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,10 +8,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from src.data import manifest
+from src.data import manifest, export_npz
 from src.data.manifest import (
     build_batch_manifest,
     build_subject_manifest,
+    enforce_holdout_isolation,
     save_manifest,
     session_file,
 )
@@ -152,6 +154,57 @@ class ManifestTests(unittest.TestCase):
             ])
         self.assertEqual(rc, 0)
         self.assertTrue((self.root / "out" / "manifest.json").exists())
+
+    # ---- 封存组强制隔离 ----
+
+    def _write_config(self, dev=(1,), holdout=(3, 4, 5)):
+        cfg = {
+            "dev_subjects": list(dev),
+            "holdout_subjects": list(holdout),
+        }
+        cfg_path = self.root / "config.json"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        return cfg_path
+
+    def test_holdout_isolation_rejects_holdout_id(self):
+        cfg_path = self._write_config()
+        with self.assertRaises(ValueError) as ctx:
+            enforce_holdout_isolation([1, 3, 5], cfg_path)
+        self.assertIn("封存终测组", str(ctx.exception))
+
+    def test_holdout_isolation_accepts_dev(self):
+        cfg_path = self._write_config()
+        out = enforce_holdout_isolation([1], cfg_path)
+        self.assertEqual(out, [1])
+
+    def test_holdout_isolation_rejects_unknown_id(self):
+        cfg_path = self._write_config()
+        with self.assertRaises(ValueError):
+            enforce_holdout_isolation([99], cfg_path)
+
+    def test_cli_rejects_holdout_subject(self):
+        cfg_path = self._write_config()
+        payloads = self._payloads()
+        p1, p2 = patch_payloads(payloads)
+        with p1, p2:
+            with self.assertRaises(ValueError):
+                manifest.main([
+                    "--root", str(self.root), "--subjects", "3",
+                    "--config", str(cfg_path),
+                    "--out", str(self.root / "out"),
+                ])
+
+    # ---- QC 失败返回非零退出码 ----
+
+    def test_cli_returns_nonzero_on_failed_subject(self):
+        payloads = {session_file(1, 1): make_payload()}  # 缺第二日会话
+        p1, p2 = patch_payloads(payloads)
+        with p1, p2:
+            rc = manifest.main([
+                "--root", str(self.root), "--subjects", "1",
+                "--out", str(self.root / "out"),
+            ])
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

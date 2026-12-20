@@ -24,6 +24,43 @@ from scipy.io import loadmat
 
 from src.openbmi import load_session
 
+# 冻结名单：只读 dev_subjects；holdout_subjects 为封存终测组，方案冻结前强制隔离。
+# 即使命令行手动指定封存编号，也不得加载其标签与试次。
+DEFAULT_CONFIG = Path("configs/data/openbmi_dev.json")
+
+
+def _load_config(config_path: Path) -> dict:
+    if not config_path.exists():
+        return {}
+    return json.loads(config_path.read_text(encoding="utf-8"))
+
+
+def _split_lists(cfg: dict) -> tuple[list[int], list[int]]:
+    dev = [int(s) for s in cfg.get("dev_subjects", [])]
+    holdout = [int(s) for s in cfg.get("holdout_subjects", [])]
+    return dev, holdout
+
+
+def enforce_holdout_isolation(subject_ids: Sequence[int], config_path: Path) -> list[int]:
+    """过滤掉封存终测组被试；只要请求了 holdout 编号就直接报错，不静默忽略。
+
+    返回校验通过、可读取的开发组编号。
+    """
+    cfg = _load_config(config_path)
+    dev, holdout = _split_lists(cfg)
+    requested = [int(s) for s in subject_ids]
+    leaked = sorted(set(requested) & set(holdout))
+    if leaked:
+        raise ValueError(
+            f"封存终测组被试 {leaked} 在方案冻结前不得读取标签；"
+            "请仅使用开发组 dev_subjects，本次请求被拒绝。"
+        )
+    if dev:
+        unknown = sorted(set(requested) - set(dev) - set(holdout))
+        if unknown:
+            raise ValueError(f"被试 {unknown} 不在冻结的 dev/holdout 名单内，拒绝读取。")
+    return requested
+
 # ---- 协议常量（与 configs/data/openbmi_dev.json 保持一致） ----
 FS_RAW = 1000
 FS = 128
@@ -252,33 +289,35 @@ def save_manifest(manifest: dict, out_dir: Path) -> dict[str, Path]:
     return paths
 
 
-def _default_subjects(config_path: Path) -> list[int]:
-    if not config_path.exists():
-        return []
-    cfg = json.loads(config_path.read_text(encoding="utf-8"))
-    return [int(str(s).replace("subj", "")) for s in cfg.get("dev_subjects", [])]
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True,
                         help="OpenBMI 离线 MAT 所在根目录，其下含 sess01 / sess02")
     parser.add_argument("--subjects", type=int, nargs="*", default=None,
                         help="被试编号；缺省取配置 dev_subjects")
-    parser.add_argument("--config", type=Path, default=Path("configs/data/openbmi_dev.json"))
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--out", type=Path, default=Path("splits/manifest"))
     args = parser.parse_args(argv)
 
-    subject_ids = args.subjects if args.subjects is not None else _default_subjects(args.config)
-    if not subject_ids:
-        raise SystemExit(
-            "未提供被试编号：请用 --subjects 指定，或在配置 dev_subjects 中冻结开发名单；"
-            "未冻结名单不得读取封存数据。"
-        )
+    cfg = _load_config(args.config)
+    if args.subjects is not None:
+        subject_ids = enforce_holdout_isolation(args.subjects, args.config)
+    else:
+        dev, holdout = _split_lists(cfg)
+        if not dev:
+            raise SystemExit(
+                "未提供被试编号：请用 --subjects 指定，或在配置 dev_subjects 中冻结开发名单；"
+                "未冻结名单不得读取封存数据。"
+            )
+        subject_ids = enforce_holdout_isolation(dev, args.config)
 
     manifest = build_batch_manifest(args.root, subject_ids)
     save_manifest(manifest, args.out)
     print(json.dumps(manifest["summary"], ensure_ascii=False, indent=2))
+
+    # QC 存在失败被试时返回非零退出码，便于 CI / 批处理感知异常。
+    if manifest["summary"]["n_fail"] > 0:
+        return 1
     return 0
 
 
