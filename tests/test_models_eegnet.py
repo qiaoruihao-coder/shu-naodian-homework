@@ -49,6 +49,20 @@ class TestEEGNetShape(unittest.TestCase):
         with self.assertRaises(ValueError):
             EEGNet(n_channels=N_CH, n_samples=250)  # 250 不能被 32 整除
 
+    def test_openbmi_62ch_512_forward_backward(self):
+        """OpenBMI 实际输入形状：62 通道 × 512 点（4 s @128 Hz），前向与反向都要通。"""
+        model = EEGNet(n_channels=62, n_samples=512, F1=4, D=2, F2=8)
+        x = torch.randn(4, 1, 62, 512)
+        y = torch.tensor([0, 1, 0, 1])
+        out = model(x)
+        self.assertEqual(tuple(out.shape), (4, 2))
+        loss = torch.nn.functional.cross_entropy(out, y)
+        loss.backward()
+        grads = [p.grad is not None for p in model.parameters() if p.requires_grad]
+        self.assertTrue(all(grads))
+        self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()
+                            if p.grad is not None))
+
     def test_unknown_backbone_rejected(self):
         with self.assertRaises(ValueError):
             build_model({"name": "conformer"}, N_CH, N_T)
