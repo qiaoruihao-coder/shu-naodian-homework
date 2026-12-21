@@ -62,7 +62,7 @@ cd D:\BCI\shu-naodian-homework
 C:\Users\13916\anaconda3\envs\BCI\python.exe -m unittest discover -s tests -t . -v
 ```
 
-结果：`Ran 50 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
+结果：`Ran 55 tests ... OK`，退出码 0。覆盖：前向形状、概率列序=类别序、
 C0/C1/C2/C3 可训练参数集合、BN `running_mean` 一步训练后不变、max_norm 生效、
 越界标签 / 缺采样率 / 采样率不符 / NaN / 通道数不符均报错、检查点摘要可复算、
 C0 权重与源完全一致、四个候选的 `source_weight_digest` 相同、
@@ -127,6 +127,50 @@ SHU 的旧核对结论保留在下方，仅作备选补充，不再作为主协�
 - **没有真实 OpenBMI 数据**：本机 `D:\BCI\data` 下只有 SHU，缺
   `sess01_subj01_EEG_MI.mat` / `sess02_subj01_EEG_MI.mat`，因此真实数据的
   前向/反向/权重恢复检查尚未做，见"剩余问题"。
+- 真实 OpenBMI 数据已到（38 人 × 2 会话），但**交付包里没有 `split.json`**：
+  C1–C3 与基线的正式结果必须等 A 给划分与 `cal_idx` 才能跑。
+- 本机 PyTorch 为 **2.14.0+cpu**，无 CUDA，评审提到的 4090 复跑必须在有 GPU 的机器上做。
+
+### 5. 评审反馈修复（A 的第一轮意见）
+
+| 反馈 | 修复 |
+| --- | --- |
+| `_train_epochs` 建优化器前缺 `model.to(device)`，GPU 上设备不一致 | 在 `_train_epochs` 开头先 `model.to(device)` 再建优化器 |
+| `source_subjects` 漏记验证被试 | 新增 `_split_subjects`，元数据同时写 `train_subjects` 与 `validation_subjects`；`source_subjects` 仍表示源训练被试 |
+| 只查了试次不重叠，没查被试不重叠 | 有 `subject` 列时，训练/验证出现同一被试直接报错 |
+| 验证集、预测输入也要做标准化检查 | 源训练对 train 与 val 都检查；`predict_proba` 新增 `expected_normalize`，CLI predict 按检查点的 `input_spec` 传入 |
+| FBCSP 要核对 A 的 NPZ `normalize` 字段 | CLI 新增 `_resolve_normalize`：NPZ 声明与配置不一致时报错，避免 EEGNet/FBCSP 片段混用 |
+
+验证（本次实际运行）：
+
+- `Ran 55 tests ... OK`（新增 5 个：被试重叠报错、双名单写入、预测标准化守卫、NPZ 字段不一致、FBCSP 声明不符）。
+- 用模拟 A 契约的 **synthetic** npz（`normalize=True`、s01/s02 被试列）跑通：
+  训练 s01、验证 s02 时正常通过，元数据记录 `train=['s01'] | val=['s02'] | normalize=True`；
+  故意让 train/val 同属 s01 时被拒绝（报"训练与验证出现同一被试"）；预测 20 条正常写出。
+- **真实 OpenBMI 与 GPU 复跑未做**：缺数据、本机无 CUDA。
+
+### 6. 真实 OpenBMI 联调（A 的首轮交付，2026-12-21）
+
+数据：`D:\BCI\data\A侧交付-OpenBMI开发组\`，`data.npz`（已标准化）与 `data_raw.npz`
+均为 `X=(7600,62,512) float32`、`y∈{0,1}`、38 名被试 × 2 个会话 × 100 试次、`fs=128`、
+`normalize` 分别为 `True` / `False`。清单 `manifest.json` 记录 38 人全部通过 QC。
+
+实际执行（CPU，非 GPU）：
+
+| 检查 | 结果 |
+| --- | --- |
+| 数据契约 | 形状/标签/被试/会话/采样率与配置一致，类别 3800:3800 平衡 |
+| 62 通道前向 | `(8,62,512) → (8,2)`，softmax 和为 8.000，损失 0.868 |
+| 一次反向 | 12 个参数张量梯度全部有限 |
+| 检查点往返 | 保存摘要 `261b12da…` 与读回摘要一致 |
+| 真实小样本训练 | subj01 首日 100 试训、subj02 首日 20 试验证，2 轮 14 s；元数据 `train=['1'] val=['2']` |
+| C1 适配 + 预测 | 可训练参数仅 `fc.weight`/`fc.bias`；1 轮适配后跨会话 smoke 准确率 0.475（**自拟划分、仅 1 轮，不是结果**） |
+| FBCSP（`data_raw.npz`） | NPZ `normalize=False` 与配置一致；内层 5 折 m=1/2/3/4 → 0.570/0.590/0.510/0.560，选定 m=2，特征 36 维，摘要 `713b6378…` |
+| 故意喂标准化片段给 FBCSP | 被拒绝：`数据声明 normalize=True，但配置要求 normalize=False` |
+
+结论：62 通道链路（前向、反向、检查点、适配、基线、字段校验）在真实数据上全部打通。
+**仍缺 A 的 `split.json`**：交付包只有 `manifest.json` / `trials.csv` / `qc_summary.csv`，
+没有划分文件，因此 C1–C3 的正式结果无法开跑；GPU 复跑仍待有显卡的机器。
 
 ### 3. FBCSP + LDA 基线（协议 B 已定稿）
 
@@ -245,21 +289,19 @@ C:\Users\13916\anaconda3\envs\BCI\python.exe -m src.training.train source `
 6. 超参数（学习率、轮数、dropout、FBCSP 频带）全部是初始值，必须在开发组数据上确认后固定并写回配置，
    当前数字不能当成结论。
 
-## PR 草稿（本轮：OpenBMI 对齐）
+## PR 草稿（本轮：评审修复）
 
-标题：`feat(models): 对齐 OpenBMI 输入（62 通道/512 点）与 normalize 开关`
+标题：`fix(models): 修复设备迁移、被试隔离与标准化校验`
 
 内容：
 
-- `configs/models/*.json`：输入改为 OpenBMI 口径——62 通道、128 Hz、0–4 s（512 点）；
-  新增 `normalize` 字段，EEGNet `true`、FBCSP `false`。
-- `src/training/inputs.py`：新增 `check_normalization`；声明 `normalize=True` 时校验
-  逐试次逐通道均值≈0、标准差≈1，不达标直接报错，防止把原始幅值数据喂给 EEGNet。
-- `src/training/trainer.py`、`baseline.py`：训练/适配/基线入口读取并校验 `normalize`，
-  写入检查点 `input_spec`，便于 D 核对"这份权重用的哪种输入"。
-- `tests/`：新增 62 通道 / 512 点前向+反向测试、normalize 报错与通过用例；全套 50 个通过。
-- 验证：用 62 通道 / 512 点的 synthetic 数据跑通 `source → adapt C1 → predict`；
-  真实 OpenBMI 数据未到位，前向/反向/恢复检查待补。
-- 限制：不得复用 SHU 旧权重；真实源训练需等 A 的 `EEGNet` 62 通道源检查点与划分。
+- `src/training/trainer.py`：`_train_epochs` 在创建优化器前执行 `model.to(device)`，避免 GPU 上参数与输入设备不一致
+- 新增 `_split_subjects`：元数据同时记录 `train_subjects` 与 `validation_subjects`；训练/验证出现同一被试直接报错
+- 源训练对训练集与验证集都做标准化检查；`predict_proba` 新增 `expected_normalize`，CLI predict 按检查点 `input_spec` 传入
+- `src/training/train.py`：新增 `_resolve_normalize`，核对 A 的 NPZ `normalize` 字段与配置，防止 EEGNet（已标准化）与 FBCSP（未标准化）片段混用
+- 测试：新增被试重叠、双名单、预测标准化守卫、NPZ 字段不一致、FBCSP 声明不符 5 项；全套 55 个通过
+- 验证：synthetic 契约数据跑通 source→predict；训练/验证同被试被正确拒绝
+- 真实数据联调（A 的 `data.npz` / `data_raw.npz`）：62 通道前向、反向梯度有限、检查点摘要往返一致；subj01 两轮训练与 C1 适配跑通；FBCSP 在 `data_raw.npz` 上内层选参正常，喂标准化片段被正确拒绝
+- 未做：正式划分上的 C1–C3 与基线结果（缺 `split.json`）；本机无 CUDA，GPU 复跑需在有显卡的机器执行
 
 由 B 本人执行提交、推送与 PR，本文件仅作描述草稿。

@@ -160,6 +160,42 @@ class TestTrainingInterface(unittest.TestCase):
         )
         self.assertTrue(res["meta"]["input_spec"]["normalize"])
 
+    def test_subject_overlap_rejected(self):
+        """训练与验证出现同一被试时必须报错，防止早停泄漏。"""
+        subject = np.array(["s1"] * N)
+        with self.assertRaises(ValueError):
+            train_source(
+                X=self.X, y=self.y,
+                train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+                model_cfg=MODEL_CFG, train_cfg=FAST, input_cfg=INPUT_CFG,
+                subject=subject,
+            )
+
+    def test_meta_records_train_and_validation_subjects(self):
+        subject = np.array(["s1"] * 36 + ["s2"] * 12)
+        res = train_source(
+            X=self.X, y=self.y,
+            train_idx=np.arange(0, 36), val_idx=np.arange(36, N),
+            model_cfg=MODEL_CFG, train_cfg=FAST, input_cfg=INPUT_CFG,
+            subject=subject, split_id="synthetic_subject_split",
+        )
+        self.assertEqual(res["meta"]["train_subjects"], ["s1"])
+        self.assertEqual(res["meta"]["validation_subjects"], ["s2"])
+        self.assertEqual(res["meta"]["source_subjects"], ["s1"])
+
+    def test_predict_proba_normalize_guard(self):
+        res = self._train_source()
+        with self.assertRaises(ValueError):
+            predict_proba(res["model"], self.X[:5], expected_normalize=True)
+
+    def test_npz_normalize_mismatch_rejected(self):
+        from src.training.train import _resolve_normalize
+
+        with self.assertRaises(ValueError):
+            _resolve_normalize({"normalize": np.array(True)}, {"normalize": False})
+        self.assertTrue(_resolve_normalize({"normalize": np.array(True)},
+                                          {"normalize": True}))
+
     def test_select_metric_records_all_val_metrics(self):
         """select_metric 可切换，且每轮都记录 loss / bacc / auc，供复核。"""
         res = train_source(

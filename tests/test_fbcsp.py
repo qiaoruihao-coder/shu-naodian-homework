@@ -108,6 +108,19 @@ class TestBaselineEntry(unittest.TestCase):
             train_fbcsp(X=X, y=y, train_idx=np.arange(len(y)),
                         cfg={"fbcsp": {}, "input": {}})
 
+    def test_normalized_data_rejected_when_configured(self):
+        """FBCSP 要求未标准化片段；若配置声明 normalize=True 而数据是原始幅值，应报错。"""
+        X, y = make_data(6)
+        cfg = json.loads(
+            (Path(__file__).resolve().parents[1] / "configs/models/fbcsp_lda.json")
+            .read_text(encoding="utf-8")
+        )
+        cfg["input"]["fs"] = FS
+        cfg["input"]["n_channels"] = N_CH
+        cfg["input"]["normalize"] = True
+        with self.assertRaises(ValueError):
+            train_fbcsp(X=X, y=y, train_idx=np.arange(len(y)), cfg=cfg)
+
 
 class TestInnerCV(unittest.TestCase):
     """方案 B：只在训练集内部选 m_filters。"""

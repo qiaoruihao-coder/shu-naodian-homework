@@ -84,6 +84,28 @@ def _iter_batches(n: int, batch_size: int, order: np.ndarray):
         yield sel
 
 
+def _split_subjects(
+    subject: np.ndarray | None, train_idx: np.ndarray, val_idx: np.ndarray
+) -> tuple[list[str], list[str]]:
+    """取出训练/验证被试名单，并检查两边没有同一个被试。
+
+    subject 为 None（A 未提供）时返回两个空列表，由 A 的清单兜底；
+    只要给了被试列，就不允许训练与验证跨同一被试——否则早停会用到源训练被试的信息。
+    """
+    if subject is None:
+        return [], []
+    subs = np.asarray(subject).astype(str)
+    train_subs = sorted(set(subs[train_idx].tolist()))
+    val_subs = sorted(set(subs[val_idx].tolist()))
+    shared = sorted(set(train_subs) & set(val_subs))
+    if shared:
+        raise ValueError(
+            f"训练与验证出现同一被试：{shared}。源验证必须来自留出被试，"
+            "否则早停与选模型会泄漏源训练被试的信息"
+        )
+    return train_subs, val_subs
+
+
 SELECT_METRICS: tuple[str, ...] = ("val_loss", "val_auc", "val_bacc")
 # 指标方向：损失越小越好，AUC / 平衡准确率越大越好
 _METRIC_SIGN = {"val_loss": -1.0, "val_auc": 1.0, "val_bacc": 1.0}
@@ -154,6 +176,8 @@ def _train_epochs(
 ) -> tuple[list[dict], dict | None]:
     """跑固定或早停训练，返回逐轮记录与最佳权重。早停只看 val（源训练才有）。"""
     device = _device(cfg)
+    # 先把模型搬到目标设备，再建优化器：否则在 GPU 上会出现参数与输入设备不一致
+    model.to(device)
     params = [p for p in model.parameters() if p.requires_grad]
     if not params:
         raise RuntimeError("当前候选没有可训练参数（C0 无需训练）")
@@ -253,6 +277,10 @@ def train_source(
     normalize = input_cfg.get("normalize")
     if normalize is not None:
         check_normalization(X[train_idx], bool(normalize), name="源训练数据")
+        check_normalization(X[val_idx], bool(normalize), name="源验证数据")
+
+    # 试次不重叠之外，被试也不许跨边：C/D 靠这两份名单核对泄漏
+    train_subjects, val_subjects = _split_subjects(subject, train_idx, val_idx)
 
     cfg = TrainConfig.from_dict(train_cfg)
     torch.manual_seed(cfg.seed)
@@ -263,10 +291,7 @@ def train_source(
     history, best = _train_epochs(model, Xt, yt, cfg, val=(Xv, yv), log=log)
 
     if source_subjects is None:
-        source_subjects = (
-            sorted({str(s) for s in np.unique(subject[train_idx])})
-            if subject is not None else ["unknown"]
-        )
+        source_subjects = train_subjects if train_subjects else ["unknown"]
     input_spec = model.input_spec(fs=fs)
     input_spec["normalize"] = normalize
     meta = build_meta(
@@ -286,8 +311,8 @@ def train_source(
             "n_train_trials": int(len(train_idx)),
             "n_val_trials": int(len(val_idx)),
             "best_epoch": None if best is None else best["epoch"],
-            "train_subjects": sorted({str(s) for s in np.unique(subject[train_idx])})
-            if subject is not None else None,
+            "train_subjects": train_subjects,
+            "validation_subjects": val_subjects,
         },
     )
     digest = None
@@ -375,8 +400,15 @@ def train_candidate(
 
 
 def predict_proba(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
-                  device: str = "cpu") -> np.ndarray:
-    """返回 (N, n_classes) 概率，列序严格等于 CLASS_ORDER（0=左手，1=右手）。"""
+                  device: str = "cpu",
+                  expected_normalize: bool | None = None) -> np.ndarray:
+    """返回 (N, n_classes) 概率，列序严格等于 CLASS_ORDER（0=左手，1=右手）。
+
+    传入 ``expected_normalize`` 时先核对输入是否与训练时一致（防止把标准化/未标准化
+    片段混用）；不传则跳过检查，兼容只做形状检查的老调用。
+    """
+    if expected_normalize is not None:
+        check_normalization(X, bool(expected_normalize), name="预测输入")
     model.eval()
     model.to(device)
     out: list[np.ndarray] = []

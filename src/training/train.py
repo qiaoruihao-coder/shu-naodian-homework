@@ -52,6 +52,9 @@ def _load_npz(path: str) -> dict:
         if key not in data:
             raise KeyError(f"{path} 缺少必需字段 {key}")
     data["fs"] = float(data["fs"])
+    if "subject" not in data and "subject_id" in data:
+        # A 的交付用 subject_id（int64），训练与泄漏检查统一读 subject
+        data["subject"] = data["subject_id"]
     return data
 
 
@@ -77,6 +80,29 @@ def _make_logger(run_dir: Path):
     return log
 
 
+def _resolve_normalize(data: dict, input_cfg: dict, log=None) -> bool | None:
+    """核对 NPZ 自带的 normalize 字段与配置是否一致。
+
+    A 的 data.npz 会声明这份片段是否已逐试次标准化。配置与数据不一致说明拿错了文件
+    （例如把 EEGNet 的标准化片段喂给 FBCSP），直接报错而不是静默训练。
+    """
+    cfg_norm = input_cfg.get("normalize")
+    npz_norm = data.get("normalize")
+    if npz_norm is not None:
+        npz_norm = bool(np.asarray(npz_norm).reshape(-1)[0])
+        if cfg_norm is not None and bool(cfg_norm) != npz_norm:
+            raise ValueError(
+                f"数据声明 normalize={npz_norm}，但配置要求 normalize={bool(cfg_norm)}；"
+                "请确认没有把 EEGNet（已标准化）与 FBCSP（未标准化）的片段混用"
+            )
+        if log:
+            log(f"NPZ normalize={npz_norm}，与配置一致")
+        return npz_norm
+    if cfg_norm is None and log:
+        log("NPZ 未声明 normalize，配置也未要求，跳过一致性核对")
+    return cfg_norm
+
+
 def _cmd_source(args) -> int:
     data = _load_npz(args.data)
     split = _load_json(args.split)
@@ -84,6 +110,7 @@ def _cmd_source(args) -> int:
     run_dir = Path(args.out)
     log = _make_logger(run_dir)
     log(f"源训练开始：data={args.data} split={args.split} config={args.config}")
+    _resolve_normalize(data, cfg.get("input", {}), log)
 
     result = train_source(
         X=data["X"], y=data["y"],
@@ -159,7 +186,10 @@ def _cmd_predict(args) -> int:
         idx = np.arange(n)
         split_id = str(meta.get("split_id", "unknown"))
 
-    proba = predict_proba(model, data["X"][idx])
+    proba = predict_proba(
+        model, data["X"][idx],
+        expected_normalize=meta.get("input_spec", {}).get("normalize"),
+    )
     run_id = Path(args.out).name
     out_dir = Path(args.out)
     path = _write_predictions(out_dir, run_id, proba, idx, data, args.dataset)
@@ -218,6 +248,7 @@ def _cmd_fbcsp(args) -> int:
     log = _make_logger(run_dir)
     run_id = run_dir.name
     log(f"FBCSP 基线开始：data={args.data} split={args.split} config={args.config}")
+    _resolve_normalize(data, cfg.get("input", {}), log)
 
     if args.train_key not in split:
         raise KeyError(f"{args.split} 中没有 {args.train_key}，可用键：{sorted(split)}")
