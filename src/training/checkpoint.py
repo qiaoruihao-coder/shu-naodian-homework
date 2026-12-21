@@ -114,6 +114,7 @@ def load_checkpoint(path: str | Path, model: nn.Module) -> dict:
     """把权重灌进已构造好的模型，返回元数据。"""
     payload = torch.load(Path(path), map_location="cpu", weights_only=True)
     model.load_state_dict(payload["state_dict"])
+    model.expected_normalization = payload["meta"]["input_spec"].get("normalize")
     return payload["meta"]
 
 

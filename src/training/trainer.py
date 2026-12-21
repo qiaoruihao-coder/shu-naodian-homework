@@ -154,6 +154,7 @@ def _train_epochs(
 ) -> tuple[list[dict], dict | None]:
     """跑固定或早停训练，返回逐轮记录与最佳权重。早停只看 val（源训练才有）。"""
     device = _device(cfg)
+    model.to(device)
     params = [p for p in model.parameters() if p.requires_grad]
     if not params:
         raise RuntimeError("当前候选没有可训练参数（C0 无需训练）")
@@ -250,23 +251,44 @@ def train_source(
     if np.intersect1d(train_idx, val_idx).size:
         raise ValueError("train_idx 与 val_idx 有交集，划分泄漏")
 
+    train_people = val_people = None
+    if subject is None and n_channels == 62:
+        raise ValueError('OpenBMI 源训练必须提供逐试次 subject')
+    if subject is not None:
+        ids = np.asarray(subject)
+        if ids.shape != (len(y),):
+            raise ValueError('subject 应与标签逐行对齐')
+        def people(indices):
+            names = {str(s).strip() for s in ids[indices]}
+            if names & {'', 'None', 'nan', 'unknown'}:
+                raise ValueError('缺少被试编号')
+            return sorted(names)
+        train_people, val_people = people(train_idx), people(val_idx)
+        if set(train_people) & set(val_people):
+            raise ValueError('源训练与验证被试重叠')
+        union = set(train_people) | set(val_people)
+        if source_subjects is not None and set(map(str, source_subjects)) != union:
+            raise ValueError('来源名单应包含且仅包含训练与验证被试')
+        source_subjects = sorted(union)
+
     normalize = input_cfg.get("normalize")
+    if n_channels == 62 and normalize is not True:
+        raise ValueError('OpenBMI EEGNet 需要 normalize=True')
     if normalize is not None:
         check_normalization(X[train_idx], bool(normalize), name="源训练数据")
 
+        check_normalization(X[val_idx], bool(normalize), name="源验证数据")
     cfg = TrainConfig.from_dict(train_cfg)
     torch.manual_seed(cfg.seed)
     model = build_model(model_cfg, n_channels=int(X.shape[1]), n_samples=int(X.shape[2]))
+    model.expected_normalization = normalize
     Xt, yt = _as_tensor(X[train_idx]), torch.from_numpy(np.asarray(y[train_idx], dtype=np.int64))
     Xv, yv = _as_tensor(X[val_idx]), torch.from_numpy(np.asarray(y[val_idx], dtype=np.int64))
 
     history, best = _train_epochs(model, Xt, yt, cfg, val=(Xv, yv), log=log)
 
     if source_subjects is None:
-        source_subjects = (
-            sorted({str(s) for s in np.unique(subject[train_idx])})
-            if subject is not None else ["unknown"]
-        )
+        source_subjects = ["unknown"]
     input_spec = model.input_spec(fs=fs)
     input_spec["normalize"] = normalize
     meta = build_meta(
@@ -286,8 +308,8 @@ def train_source(
             "n_train_trials": int(len(train_idx)),
             "n_val_trials": int(len(val_idx)),
             "best_epoch": None if best is None else best["epoch"],
-            "train_subjects": sorted({str(s) for s in np.unique(subject[train_idx])})
-            if subject is not None else None,
+            "train_subjects": train_people,
+            "val_subjects": val_people,
         },
     )
     digest = None
@@ -356,6 +378,8 @@ def train_candidate(
         input_spec=spec,
         candidate=candidate.upper(),
         extra={
+            "train_subjects": source_meta.get("train_subjects"),
+            "val_subjects": source_meta.get("val_subjects"),
             "source_weight_digest": source_meta.get("weight_digest"),
             "source_checkpoint": str(checkpoint_path),
             "trainable_params": trainable,
@@ -377,6 +401,7 @@ def train_candidate(
 def predict_proba(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
                   device: str = "cpu") -> np.ndarray:
     """返回 (N, n_classes) 概率，列序严格等于 CLASS_ORDER（0=左手，1=右手）。"""
+    check_normalization(X, getattr(model, "expected_normalization", False), name="模型输入")
     model.eval()
     model.to(device)
     out: list[np.ndarray] = []
@@ -395,6 +420,7 @@ def predict_proba(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
 def extract_features(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
                      device: str = "cpu") -> np.ndarray:
     """分类头之前的特征 (N, F2*T/32)，供 C 的选择器与特征分析使用。"""
+    check_normalization(X, getattr(model, "expected_normalization", False), name="模型输入")
     model.eval()
     model.to(device)
     out: list[np.ndarray] = []

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 from pathlib import Path
 
@@ -64,6 +65,8 @@ def aggregate_seeds(rows, *, group_keys=DEFAULT_GROUP_KEYS,
             raise ValueError(f"results[{i}] 缺少字段：{missing}")
         context = tuple(row[k] for k in group_keys)
         seed = tuple(str(row[k]) if row[k] is not None else "" for k in seed_keys)
+        if not seed or any(not val.strip() for val in seed):
+            raise ValueError("种子组合不完整")
         entry = groups.setdefault(context, {"rows": [], "seeds": set()})
         if seed in entry["seeds"]:
             raise ValueError(f"同一组内种子重复：context={context}, seed={seed}")
@@ -77,6 +80,9 @@ def aggregate_seeds(rows, *, group_keys=DEFAULT_GROUP_KEYS,
         for metric in metrics:
             values = [_metric_value(row[metric]) for row in entry["rows"]]
             valid = [v for v in values if v is not None]
+            used = sorted(tuple(str(row[k]) for k in seed_keys)
+                          for row, val in zip(entry['rows'], values) if val is not None)
+            item[f'{metric}_seed_ids'] = json.dumps(used)
             item[metric] = float(np.mean(valid)) if valid else None
             item[f"{metric}_n"] = len(valid)
             item[f"{metric}_missing"] = len(values) - len(valid)
@@ -228,6 +234,7 @@ def paired_comparison_table(per_subject_rows, comparisons, *, metric: str = "bac
         raise ValueError("至少需要一个配对比较")
     group_keys = tuple(group_keys)
 
+    seed_sets = {}
     grouped: dict[tuple, dict[str, dict]] = {}
     for i, row in enumerate(per_subject_rows):
         if not isinstance(row, dict):
@@ -243,6 +250,7 @@ def paired_comparison_table(per_subject_rows, comparisons, *, metric: str = "bac
         if subject in bucket:
             raise ValueError(f"同一上下文/方法/被试出现重复行：{context}, {method}, {subject}")
         bucket[subject] = _metric_value(row[metric])
+        seed_sets[context, method, subject] = row.get(f'{metric}_seed_ids')
 
     out = []
     for context, methods in grouped.items():
@@ -250,6 +258,13 @@ def paired_comparison_table(per_subject_rows, comparisons, *, metric: str = "bac
         for method, baseline in pairs:
             method_map = methods.get(method, {})
             baseline_map = methods.get(baseline, {})
+            for subject in method_map.keys() & baseline_map.keys():
+                if method_map[subject] is None or baseline_map[subject] is None:
+                    continue
+                left = seed_sets[context, method, subject]
+                right = seed_sets[context, baseline, subject]
+                if not left or left != right:
+                    raise ValueError(f'有效种子组合缺失或不同: {context}, {subject}, {method}, {baseline}')
             all_subjects = sorted(set(method_map) | set(baseline_map))
             common = [
                 s for s in all_subjects

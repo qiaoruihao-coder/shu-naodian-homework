@@ -88,6 +88,8 @@ def check_normalization(
     if not expected:
         return
     arr = np.asarray(X, dtype=np.float64)
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{name} 含非有限值")
     mean = np.abs(arr.mean(axis=-1))
     std = np.abs(arr.std(axis=-1) - 1.0)
     if mean.max() > tol or std.max() > tol:

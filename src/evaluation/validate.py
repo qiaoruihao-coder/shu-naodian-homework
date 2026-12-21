@@ -806,6 +806,63 @@ def _prediction_sets(predictions):
     return [predictions]
 
 
+def _check_alignment(bundle, predictions, report):
+    """Match locked selections against an independent, predeclared day-2 trial list."""
+    split = bundle['split']
+    table = bundle.get('budget_table') or {}
+    sid = _nonempty(split.get('split_id'))
+    dataset = _nonempty(split.get('dataset'))
+    if not dataset or not sid or _nonempty(table.get('split_id')) != sid:
+        report.add('bundle.context', '缺少数据集或预算表与外层划分不一致')
+    if table.get('dataset', dataset) != dataset:
+        report.add('bundle.dataset', '预算表数据集不一致')
+    targets = {str(x) for x in split.get('outer_held_out', [])}
+    history = {str(x) for x in split.get('history_subjects', [])}
+    trials = split.get('evaluation_trial_ids')
+    if not isinstance(trials, dict) or set(trials) != targets:
+        report.add('bundle.trials', '划分必须为每个留出被试提供独立次日试次清单')
+        return
+    expected = set()
+    budgets = set()
+    for row in bundle.get('selection_log') or []:
+        if not isinstance(row, dict):
+            continue
+        sub, run = _nonempty(row.get('subject')), _nonempty(row.get('run_id'))
+        ids = trials.get(sub)
+        if not run or not isinstance(ids, list) or not ids or len(set(map(str, ids))) != len(ids):
+            report.add('bundle.trials', '运行编号或次日试次清单无效')
+            continue
+        budgets.add(str(row.get('budget_per_class')))
+        expected.update((run, sub, str(t)) for t in ids)
+    if not budgets or {k[1] for k in expected} != targets:
+        report.add('bundle.targets', '选择日志与外层目标不一致')
+    actual = []
+    for row in predictions or []:
+        if not isinstance(row, dict):
+            continue
+        session = str(row.get('session')).lower()
+        if session not in ('2', '02', 'sess02', 'session2', 'session_2', 'day2'):
+            report.add('bundle.day', '评分必须使用第二日')
+        if row.get('dataset') != dataset or row.get('split_id', sid) != sid:
+            report.add('bundle.prediction_context', '预测数据集或划分不一致')
+        actual.append(tuple(str(row.get(k)) for k in ('run_id', 'subject', 'trial_id')))
+    if set(actual) != expected or len(actual) != len(expected):
+        report.add('bundle.prediction_keys', '运行、被试、次日试次键缺失、重复或错配')
+    required = {(h, b, f'C{i}') for h in history for b in budgets for i in range(4)}
+    found, origins = set(), {}
+    for row in bundle.get('records') or []:
+        if not isinstance(row, dict):
+            continue
+        key = tuple(str(row.get(k)) for k in ('subject', 'budget_per_class', 'candidate'))
+        digest = _nonempty(row.get('checkpoint_id'))
+        if (key in found or not digest or origins.setdefault(key[:2], digest) != digest
+                or row.get('split_id') != sid or row.get('dataset', dataset) != dataset):
+            report.add('bundle.record_context', '历史记录重复、来源或划分错配')
+        found.add(key)
+    if found != required:
+        report.add('bundle.records', '历史被试每档预算必须完整包含 C0 到 C3')
+
+
 def validate_bundle(bundle: dict) -> Report:
     """对完整开发组结果包做全部检查。
 
@@ -854,6 +911,7 @@ def validate_bundle(bundle: dict) -> Report:
             excluded_subjects={str(s) for s in fields["sealed_subjects"]},
             allowed_trial_keys=bundle.get("allowed_trial_keys"),
         ))
+    _check_alignment(bundle, flat_predictions, report)
     report.merge(check_isolation(
         split,
         selection_rows=bundle.get("selection_log"),

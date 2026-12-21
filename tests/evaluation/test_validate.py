@@ -53,6 +53,7 @@ def make_bundle():
         "dev_subjects": ["h1", "h2", "t1"],
         "sealed_subjects": ["s1"],
         "outer_held_out": ["t1"],
+        "evaluation_trial_ids": {"t1": [0, 1, 2, 3]},
         "history_subjects": ["h1", "h2"],
         "source_subjects": ["h1", "h2"],
         "history_sources": {"h1": ["h2"], "h2": ["h1"]},
