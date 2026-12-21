@@ -26,39 +26,48 @@ from src.openbmi import load_session
 
 # 冻结名单：只读 dev_subjects；holdout_subjects 为封存终测组，方案冻结前强制隔离。
 # 即使命令行手动指定封存编号，也不得加载其标签与试次。
-DEFAULT_CONFIG = Path("configs/data/openbmi_dev.json")
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / 'configs/data/openbmi_dev.json'
 
 
 def _load_config(config_path: Path) -> dict:
-    if not config_path.exists():
-        return {}
-    return json.loads(config_path.read_text(encoding="utf-8"))
+    cfg = json.loads(Path(config_path).read_text(encoding='utf-8'))
+    if not isinstance(cfg, dict):
+        raise ValueError('划分配置必须是 JSON 对象')
+    return cfg
+
+
+def _ids(values: Sequence[int]) -> list[int]:
+    if isinstance(values, (str, bytes, dict)) or values is None:
+        raise ValueError('需要被试编号列表')
+    result = []
+    for value in values:
+        if not str(value).isdecimal() or not 1 <= int(value) <= 54:
+            raise ValueError(f'无效被试编号: {value}')
+        result.append(int(value))
+    if not result or len(result) != len(set(result)):
+        raise ValueError('被试名单为空或存在重复编号')
+    return result
 
 
 def _split_lists(cfg: dict) -> tuple[list[int], list[int]]:
-    dev = [int(s) for s in cfg.get("dev_subjects", [])]
-    holdout = [int(s) for s in cfg.get("holdout_subjects", [])]
+    dev = _ids(cfg.get('dev_subjects', []))
+    holdout = _ids(cfg.get('holdout_subjects', []))
+    if set(dev) & set(holdout):
+        raise ValueError('开发组与封存终测组重叠')
     return dev, holdout
 
 
 def enforce_holdout_isolation(subject_ids: Sequence[int], config_path: Path) -> list[int]:
-    """过滤掉封存终测组被试；只要请求了 holdout 编号就直接报错，不静默忽略。
-
-    返回校验通过、可读取的开发组编号。
-    """
-    cfg = _load_config(config_path)
-    dev, holdout = _split_lists(cfg)
-    requested = [int(s) for s in subject_ids]
-    leaked = sorted(set(requested) & set(holdout))
-    if leaked:
-        raise ValueError(
-            f"封存终测组被试 {leaked} 在方案冻结前不得读取标签；"
-            "请仅使用开发组 dev_subjects，本次请求被拒绝。"
-        )
-    if dev:
-        unknown = sorted(set(requested) - set(dev) - set(holdout))
-        if unknown:
-            raise ValueError(f"被试 {unknown} 不在冻结的 dev/holdout 名单内，拒绝读取。")
+    """自定义配置只可缩小仓库冻结的开发组。读取 MAT 前检查整个批次。"""
+    frozen, sealed = _split_lists(_load_config(DEFAULT_CONFIG))
+    if len(frozen) != 38 or len(sealed) != 16:
+        raise ValueError('冻结划分不完整')
+    dev, holdout = _split_lists(_load_config(config_path))
+    requested = _ids(subject_ids)
+    if not set(dev) <= set(frozen) or set(requested) & (set(sealed) | set(holdout)):
+        raise ValueError('不得读取封存终测组被试')
+    if not set(requested) <= set(dev):
+        raise ValueError('请求包含不在开发名单中的被试')
     return requested
 
 # ---- 协议常量（与 configs/data/openbmi_dev.json 保持一致） ----
@@ -128,8 +137,10 @@ def _qc_session_arrays(x: np.ndarray, y: np.ndarray, starts: np.ndarray,
     return issues
 
 
-def build_session(root: Path, subject_id: int, session: int) -> dict:
+def build_session(root: Path, subject_id: int, session: int, *,
+                  config_path: Path = DEFAULT_CONFIG) -> dict:
     """读取单个被试单日离线段，返回文件摘要 + 试次清单 + QC 记录。"""
+    subject_id, = enforce_holdout_isolation([subject_id], config_path)
     folder = root / f"sess{session:02d}"
     fname = session_file(subject_id, session)
     path = folder / fname
@@ -180,9 +191,12 @@ def build_session(root: Path, subject_id: int, session: int) -> dict:
 
 
 def build_subject_manifest(root: Path, subject_id: int,
-                          sessions: Sequence[int] = SESSIONS) -> dict:
+                          sessions: Sequence[int] = SESSIONS, *,
+                          config_path: Path = DEFAULT_CONFIG) -> dict:
     """汇总一名被试两日数据，并做跨日通道顺序一致性核对。"""
-    sessions_data = {int(s): build_session(root, subject_id, int(s)) for s in sessions}
+    subject_id, = enforce_holdout_isolation([subject_id], config_path)
+    sessions_data = {int(s): build_session(root, subject_id, int(s), config_path=config_path)
+                     for s in sessions}
     issues: list[str] = []
     missing = [int(s) for s, r in sessions_data.items() if r["status"] != "ok"]
     if missing:
@@ -229,9 +243,12 @@ def build_subject_manifest(root: Path, subject_id: int,
 
 
 def build_batch_manifest(root: Path, subject_ids: Sequence[int],
-                        sessions: Sequence[int] = SESSIONS) -> dict:
+                        sessions: Sequence[int] = SESSIONS, *,
+                          config_path: Path = DEFAULT_CONFIG) -> dict:
     """聚合开发组多名被试的清单与 QC 汇总。"""
-    subjects = [build_subject_manifest(root, int(sid), sessions) for sid in subject_ids]
+    subject_ids = enforce_holdout_isolation(subject_ids, config_path)
+    subjects = [build_subject_manifest(root, sid, sessions, config_path=config_path)
+                for sid in subject_ids]
     failed = [s["subject"] for s in subjects if s["qc"]["status"] != "pass"]
     issue_counts: dict[str, int] = {}
     for s in subjects:
@@ -299,19 +316,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("splits/manifest"))
     args = parser.parse_args(argv)
 
-    cfg = _load_config(args.config)
-    if args.subjects is not None:
-        subject_ids = enforce_holdout_isolation(args.subjects, args.config)
-    else:
-        dev, holdout = _split_lists(cfg)
-        if not dev:
-            raise SystemExit(
-                "未提供被试编号：请用 --subjects 指定，或在配置 dev_subjects 中冻结开发名单；"
-                "未冻结名单不得读取封存数据。"
-            )
-        subject_ids = enforce_holdout_isolation(dev, args.config)
-
-    manifest = build_batch_manifest(args.root, subject_ids)
+    subject_ids = args.subjects
+    if subject_ids is None:
+        subject_ids, _ = _split_lists(_load_config(args.config))
+    manifest = build_batch_manifest(args.root, subject_ids, config_path=args.config)
     save_manifest(manifest, args.out)
     print(json.dumps(manifest["summary"], ensure_ascii=False, indent=2))
 
