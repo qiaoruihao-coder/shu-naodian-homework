@@ -180,8 +180,9 @@ class TestTrainingInterface(unittest.TestCase):
             subject=subject, split_id="synthetic_subject_split",
         )
         self.assertEqual(res["meta"]["train_subjects"], ["s1"])
-        self.assertEqual(res["meta"]["validation_subjects"], ["s2"])
-        self.assertEqual(res["meta"]["source_subjects"], ["s1"])
+        self.assertEqual(res["meta"]["val_subjects"], ["s2"])
+        # 来源名单 = 训练 ∪ 验证，供 C/D 核对是否只用了开发组被试
+        self.assertEqual(res["meta"]["source_subjects"], ["s1", "s2"])
 
     def test_predict_proba_normalize_guard(self):
         res = self._train_source()
