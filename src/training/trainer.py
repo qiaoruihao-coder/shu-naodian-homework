@@ -84,28 +84,6 @@ def _iter_batches(n: int, batch_size: int, order: np.ndarray):
         yield sel
 
 
-def _split_subjects(
-    subject: np.ndarray | None, train_idx: np.ndarray, val_idx: np.ndarray
-) -> tuple[list[str], list[str]]:
-    """取出训练/验证被试名单，并检查两边没有同一个被试。
-
-    subject 为 None（A 未提供）时返回两个空列表，由 A 的清单兜底；
-    只要给了被试列，就不允许训练与验证跨同一被试——否则早停会用到源训练被试的信息。
-    """
-    if subject is None:
-        return [], []
-    subs = np.asarray(subject).astype(str)
-    train_subs = sorted(set(subs[train_idx].tolist()))
-    val_subs = sorted(set(subs[val_idx].tolist()))
-    shared = sorted(set(train_subs) & set(val_subs))
-    if shared:
-        raise ValueError(
-            f"训练与验证出现同一被试：{shared}。源验证必须来自留出被试，"
-            "否则早停与选模型会泄漏源训练被试的信息"
-        )
-    return train_subs, val_subs
-
-
 SELECT_METRICS: tuple[str, ...] = ("val_loss", "val_auc", "val_bacc")
 # 指标方向：损失越小越好，AUC / 平衡准确率越大越好
 _METRIC_SIGN = {"val_loss": -1.0, "val_auc": 1.0, "val_bacc": 1.0}
@@ -274,24 +252,45 @@ def train_source(
     if np.intersect1d(train_idx, val_idx).size:
         raise ValueError("train_idx 与 val_idx 有交集，划分泄漏")
 
+    train_people = val_people = None
+    if subject is None and n_channels == 62:
+        raise ValueError('OpenBMI 源训练必须提供逐试次 subject')
+    if subject is not None:
+        ids = np.asarray(subject)
+        if ids.shape != (len(y),):
+            raise ValueError('subject 应与标签逐行对齐')
+        def people(indices):
+            names = {str(s).strip() for s in ids[indices]}
+            if names & {'', 'None', 'nan', 'unknown'}:
+                raise ValueError('缺少被试编号')
+            return sorted(names)
+        train_people, val_people = people(train_idx), people(val_idx)
+        if set(train_people) & set(val_people):
+            raise ValueError('源训练与验证被试重叠')
+        union = set(train_people) | set(val_people)
+        if source_subjects is not None and set(map(str, source_subjects)) != union:
+            raise ValueError('来源名单应包含且仅包含训练与验证被试')
+        source_subjects = sorted(union)
+
     normalize = input_cfg.get("normalize")
+    if n_channels == 62 and normalize is not True:
+        raise ValueError('OpenBMI EEGNet 需要 normalize=True')
     if normalize is not None:
         check_normalization(X[train_idx], bool(normalize), name="源训练数据")
         check_normalization(X[val_idx], bool(normalize), name="源验证数据")
 
     # 试次不重叠之外，被试也不许跨边：C/D 靠这两份名单核对泄漏
-    train_subjects, val_subjects = _split_subjects(subject, train_idx, val_idx)
-
     cfg = TrainConfig.from_dict(train_cfg)
     torch.manual_seed(cfg.seed)
     model = build_model(model_cfg, n_channels=int(X.shape[1]), n_samples=int(X.shape[2]))
+    model.expected_normalization = normalize
     Xt, yt = _as_tensor(X[train_idx]), torch.from_numpy(np.asarray(y[train_idx], dtype=np.int64))
     Xv, yv = _as_tensor(X[val_idx]), torch.from_numpy(np.asarray(y[val_idx], dtype=np.int64))
 
     history, best = _train_epochs(model, Xt, yt, cfg, val=(Xv, yv), log=log)
 
     if source_subjects is None:
-        source_subjects = train_subjects if train_subjects else ["unknown"]
+        source_subjects = ["unknown"]
     input_spec = model.input_spec(fs=fs)
     input_spec["normalize"] = normalize
     meta = build_meta(
@@ -311,8 +310,8 @@ def train_source(
             "n_train_trials": int(len(train_idx)),
             "n_val_trials": int(len(val_idx)),
             "best_epoch": None if best is None else best["epoch"],
-            "train_subjects": train_subjects,
-            "validation_subjects": val_subjects,
+            "train_subjects": train_people,
+            "val_subjects": val_people,
         },
     )
     digest = None
@@ -381,6 +380,8 @@ def train_candidate(
         input_spec=spec,
         candidate=candidate.upper(),
         extra={
+            "train_subjects": source_meta.get("train_subjects"),
+            "val_subjects": source_meta.get("val_subjects"),
             "source_weight_digest": source_meta.get("weight_digest"),
             "source_checkpoint": str(checkpoint_path),
             "trainable_params": trainable,
@@ -404,11 +405,13 @@ def predict_proba(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
                   expected_normalize: bool | None = None) -> np.ndarray:
     """返回 (N, n_classes) 概率，列序严格等于 CLASS_ORDER（0=左手，1=右手）。
 
-    传入 ``expected_normalize`` 时先核对输入是否与训练时一致（防止把标准化/未标准化
-    片段混用）；不传则跳过检查，兼容只做形状检查的老调用。
+    标准化检查取 ``expected_normalize``；不传时回退到模型自带的
+    ``expected_normalization``（源/候选训练时已写入），两者都没有则跳过检查。
     """
-    if expected_normalize is not None:
-        check_normalization(X, bool(expected_normalize), name="预测输入")
+    expected = (expected_normalize if expected_normalize is not None
+                else getattr(model, "expected_normalization", None))
+    if expected is not None:
+        check_normalization(X, bool(expected), name="模型输入")
     model.eval()
     model.to(device)
     out: list[np.ndarray] = []
@@ -427,6 +430,7 @@ def predict_proba(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
 def extract_features(model: nn.Module, X: np.ndarray, *, batch_size: int = 256,
                      device: str = "cpu") -> np.ndarray:
     """分类头之前的特征 (N, F2*T/32)，供 C 的选择器与特征分析使用。"""
+    check_normalization(X, getattr(model, "expected_normalization", False), name="模型输入")
     model.eval()
     model.to(device)
     out: list[np.ndarray] = []

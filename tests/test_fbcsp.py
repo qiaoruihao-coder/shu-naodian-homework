@@ -91,7 +91,7 @@ class TestBaselineEntry(unittest.TestCase):
         cfg["input"]["n_channels"] = N_CH
         tmp = Path(tempfile.mkdtemp(prefix="b_fbcsp_"))
         res = train_fbcsp(
-            X=X, y=y, train_idx=np.arange(len(y)), cfg=cfg,
+            X=X, y=y, data_normalized=False, train_idx=np.arange(len(y)), cfg=cfg,
             split_id="synthetic_split", artifact_path=str(tmp / "fbcsp.pkl"),
         )
         self.assertTrue((tmp / "fbcsp.pkl").exists())
@@ -105,7 +105,7 @@ class TestBaselineEntry(unittest.TestCase):
     def test_missing_fs_rejected(self):
         X, y = make_data(4)
         with self.assertRaises(ValueError):
-            train_fbcsp(X=X, y=y, train_idx=np.arange(len(y)),
+            train_fbcsp(X=X, y=y, data_normalized=False, train_idx=np.arange(len(y)),
                         cfg={"fbcsp": {}, "input": {}})
 
     def test_normalized_data_rejected_when_configured(self):
@@ -140,7 +140,7 @@ class TestInnerCV(unittest.TestCase):
     def test_selection_runs_and_is_logged(self):
         X, y = make_data(8)
         tmp = Path(tempfile.mkdtemp(prefix="b_fbcsp_cv_"))
-        res = train_fbcsp(X=X, y=y, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+        res = train_fbcsp(X=X, y=y, data_normalized=False, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
                           split_id="synthetic_cv", artifact_path=str(tmp / "fbcsp.pkl"))
         sel = res["selection"]
         self.assertIn(sel["selected_m"], (1, 2))
@@ -156,9 +156,9 @@ class TestInnerCV(unittest.TestCase):
         outside = np.setdiff1d(np.arange(len(y)), self.TRAIN_IDX)
         y_flipped[outside] = 1 - y_flipped[outside]
 
-        r1 = train_fbcsp(X=X, y=y, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+        r1 = train_fbcsp(X=X, y=y, data_normalized=False, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
                          split_id="s1")
-        r2 = train_fbcsp(X=X, y=y_flipped, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
+        r2 = train_fbcsp(X=X, y=y_flipped, data_normalized=False, train_idx=self.TRAIN_IDX, cfg=self._cfg(),
                          split_id="s2")
         self.assertEqual(r1["selection"]["selected_m"], r2["selection"]["selected_m"])
         np.testing.assert_allclose(
@@ -168,7 +168,7 @@ class TestInnerCV(unittest.TestCase):
     def test_too_few_samples_per_class_rejected(self):
         X, y = make_data(2)  # 每类只有 2 个
         with self.assertRaises(ValueError):
-            train_fbcsp(X=X, y=y, train_idx=np.arange(len(y)), cfg=self._cfg(inner_cv=5))
+            train_fbcsp(X=X, y=y, data_normalized=False, train_idx=np.arange(len(y)), cfg=self._cfg(inner_cv=5))
 
 
 if __name__ == "__main__":

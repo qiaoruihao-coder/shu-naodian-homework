@@ -34,11 +34,11 @@ def load_session(path, *, normalize=True):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('root', type=Path)
+    parser.add_argument('root', type=Path, help='数据根目录，其下含 sess01 / sess02 子文件夹')
     args = parser.parse_args()
     previous = None
     for session in (1, 2):
-        file = args.root / f'sess{session:02d}_subj01_EEG_MI.mat'
+        file = args.root / f'sess{session:02d}' / f'sess{session:02d}_subj01_EEG_MI.mat'
         x, y, channels, starts = load_session(file)
         if previous is not None and previous != channels:
             raise ValueError('Channel order differs by day')

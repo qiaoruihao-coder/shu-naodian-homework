@@ -41,6 +41,12 @@ C 分开提供开发期拟合与部署期选择。部署输入只包含首日校
 
 D 的简单选择、集成与 C 的方法读取相同候选与同一试次。集成前按完整试次键对齐概率，缺项即报告；不能按行号拼接。消融使用 C 提供的配置开关，不复制改造一份算法。
 
+## 批量实验交接要求
+
+- OpenBMI 数据使用 A 最新导出格式。EEGNet 读取 `data.npz`，FBCSP 读取 `data_raw.npz`。旧文件缺 `normalize` 时重新导出。直接调用 `train_fbcsp` 需传 `data_normalized=data["normalize"]`，不得按文件名猜测。训练入口接受 `subject_id`，源训练需提供逐试次被试编号，训练与验证名单互斥，`source_subjects` 为两者并集。
+- D 的 `split.json` 必须包含 `dataset` 和 `evaluation_trial_ids`。后者按留出被试编号字符串映射到第二日试次 ID 列表，从 A 的试次清单独立提取，不可由预测反推。保持同一被试编号格式。选择日志 `run_id` 与选中模型预测目录名一致。每个结果包只含一种主干、外层划分和种子组合。
+- 先调用 `aggregate_seeds`，保留每项指标的 `*_seed_ids`，再调用 `paired_comparison_table`。同一被试两种方法有效种子组合不同则停止比较。
+
 ## 记录格式
 
 - results：run_id、owner、status、dataset、subject、session、split_id、budget_per_class、backbone、candidate、selection_rule、pretrain_seed、sample_seed、finetune_seed、checkpoint_id、bacc、kappa、auc、config_path、git_commit。

@@ -81,6 +81,7 @@ def train_fbcsp(
     split_id: str = "unknown",
     subject: np.ndarray | None = None,
     artifact_path: str | None = None,
+    data_normalized: bool | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict:
     """在给定训练下标上拟合 FBCSP + LDA。
@@ -97,7 +98,15 @@ def train_fbcsp(
     n_channels = input_cfg.get("n_channels", int(X.shape[1]))
     check_dataset(X, y, fs=fs, expected_fs=fs, n_channels=n_channels, name="FBCSP 训练数据")
     train_idx = check_indices(train_idx, len(y), "train_idx")
-    normalize = bool(input_cfg.get("normalize", False))
+    normalize = input_cfg.get("normalize", False)
+    if normalize is not False:
+        raise ValueError('FBCSP 需要未标准化片段')
+    if data_normalized is None and (n_channels == 62 or "normalize" in input_cfg):
+        raise ValueError('请从 NPZ 读取 normalize 并传入 data_normalized')
+    if data_normalized is not None:
+        flag = np.asarray(data_normalized)
+        if flag.shape != () or flag.dtype.kind != 'b' or flag.item():
+            raise ValueError('FBCSP 要求 NPZ normalize=False')
     check_normalization(X[train_idx], normalize, name="FBCSP 训练数据")
 
     seed = int(cfg.get("seed", 0))

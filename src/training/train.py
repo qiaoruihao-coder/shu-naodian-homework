@@ -45,9 +45,17 @@ from src.training.checkpoint import read_meta
 from src.training.trainer import extract_features, predict_proba, train_candidate, train_source
 
 
-def _load_npz(path: str) -> dict:
-    payload = np.load(path, allow_pickle=False)
-    data = {k: payload[k] for k in payload.files}
+def _load_npz(path: str, *, normalized=True) -> dict:
+    with np.load(path, allow_pickle=False) as payload:
+        data = {k: payload[k] for k in payload.files}
+    if 'subject_id' in data:
+        if 'subject' in data and not np.array_equal(data['subject'], data['subject_id']):
+            raise ValueError('subject 与 subject_id 不一致')
+        data['subject'] = data['subject_id']
+    if str(data.get('dataset', '')).lower() == 'openbmi' or 'normalize' in data:
+        flag = data.get('normalize')
+        if flag is None or flag.shape != () or flag.dtype.kind != 'b' or flag.item() != normalized:
+            raise ValueError(f'NPZ 必须提供 normalize={normalized}，请按对应分支重新导出')
     for key in ("X", "y", "fs"):
         if key not in data:
             raise KeyError(f"{path} 缺少必需字段 {key}")
@@ -241,7 +249,7 @@ def _cmd_fbcsp(args) -> int:
     """传统基线：在 --train-key 指定的下标上拟合，在 test_idx 上预测。"""
     from src.training.baseline import train_fbcsp
 
-    data = _load_npz(args.data)
+    data = _load_npz(args.data, normalized=False)
     split = _load_json(args.split)
     cfg = _load_json(args.config)
     run_dir = Path(args.out)
@@ -253,6 +261,7 @@ def _cmd_fbcsp(args) -> int:
     if args.train_key not in split:
         raise KeyError(f"{args.split} 中没有 {args.train_key}，可用键：{sorted(split)}")
     result = train_fbcsp(
+        data_normalized=data.get("normalize"),
         X=data["X"], y=data["y"],
         train_idx=np.asarray(split[args.train_key], dtype=np.int64),
         cfg=cfg,
